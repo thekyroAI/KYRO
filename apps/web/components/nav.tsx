@@ -19,6 +19,7 @@ export function Nav() {
             <Link key={href} href={href} aria-current={path === href ? "page" : undefined} onClick={() => setOpen(false)}>{label}</Link>
           ))}
         </nav>
+        <Link href="/mcp" className="button primary small connect">Connect an agent</Link>
       </div>
     </header>
   );

@@ -1,7 +1,9 @@
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
 import type { Metadata, Viewport } from "next";
+import Link from "next/link";
 import type { ReactNode } from "react";
+import { Logo } from "@/components/logo";
 import { Nav } from "@/components/nav";
 import { TestBanner } from "@/components/test-banner";
 import { NETWORK } from "@/lib/network";
@@ -13,7 +15,7 @@ export const metadata: Metadata = {
   applicationName: "KYRO",
   description: "Web and Robinhood Chain data, normalized and cryptographically signed, over REST and MCP.",
 };
-export const viewport: Viewport = { themeColor: "#101A12" };
+export const viewport: Viewport = { themeColor: "#F6F4EC" };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
@@ -24,9 +26,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <main>{children}</main>
         <footer className="footer">
           <div className="wrap">
-            <span>KYRO is an independent project. It is not affiliated with Robinhood.</span>
-            <a href="/docs#verify">Verify a response</a>
-            <a href="/receipts">Receipts</a>
+            <div className="about">
+              <div className="brand"><Logo /></div>
+              <p>Signed data for AI agents. KYRO is an independent project. It is not affiliated with Robinhood.</p>
+            </div>
+            <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/mcp">MCP server</Link></nav>
+            <nav aria-label="Documentation"><strong>Documentation</strong><Link href="/docs">API documentation</Link><Link href="/docs#verify">Verify a response</Link><Link href="/docs#payment">Payments</Link></nav>
           </div>
         </footer>
       </body>
