@@ -4,7 +4,7 @@ import { NETWORK } from "@/lib/network";
 export function TestBanner() {
   if (!NETWORK.test) return null;
   return (
-    <div className="test-banner" role="note" aria-label="Test environment">
+    <div className="test-banner" role="region" aria-label="Test environment">
       <strong>TEST ENVIRONMENT</strong>
       <span>Prices, balances and USDG here are invented and worthless. Nothing is real, and nothing is on Robinhood Chain. Do not connect a wallet of your own.</span>
     </div>

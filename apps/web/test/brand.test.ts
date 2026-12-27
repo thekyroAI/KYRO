@@ -12,5 +12,6 @@ it("has one symbol: the white and the lime one differ in nothing but the colour,
   expect(shape.length).toBeGreaterThan(500);
   expect(text("../components/logo.tsx")).toContain(`"${shape}"`);
   expect(text("../components/logo.tsx")).toContain(/viewBox="[^"]+"/.exec(white)?.[0]);
+  expect(text("../../api/test/staging-gateway.ts"), "the page that says that the demo is starting").toContain(`"${shape}"`);
   for (const icon of ["../app/icon.svg", "../public/brand/kyro-app-icon.svg"]) expect(shapeOf(text(icon))).toBe(shape);
 });

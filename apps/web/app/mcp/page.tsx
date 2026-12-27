@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Code } from "@/components/code";
 import { Integration } from "@/components/integration";
+import { PageHead } from "@/components/page-head";
 import { ToolList } from "@/components/tool-list";
 
 export const metadata: Metadata = { title: "MCP" };
@@ -21,15 +22,17 @@ const envelope = result.structuredContent;`;
 
 export default function Page() {
   return (
-    <div className="wrap page">
-      <div className="head"><div><h1>MCP server</h1><p>Seven tools over Streamable HTTP. They run the same code as the REST API and return the same signed envelopes.</p></div></div>
-      <Integration />
-      <section className="section" style={{ paddingBottom: 0 }}><div className="head"><h2>Tools</h2></div><ToolList /></section>
-      <section className="section stack" style={{ paddingBottom: 0 }}>
-        <h2>Paying from an MCP client</h2>
-        <p>A tool that needs payment returns its terms as an error result. Sign them and call the tool again.</p>
-        <Code text={PAYMENT} label="MCP payment example" />
-      </section>
-    </div>
+    <>
+      <PageHead title="MCP server">Seven tools over Streamable HTTP. They run the same code as the REST API and return the same signed envelopes.</PageHead>
+      <div className="wrap page">
+        <section><div className="head"><h2>Connect your agent</h2></div><Integration /></section>
+        <section className="section" style={{ paddingBottom: 0 }}><div className="head"><h2>Tools</h2></div><ToolList /></section>
+        <section className="section stack" style={{ paddingBottom: 0 }}>
+          <h2>Paying from an MCP client</h2>
+          <p>A tool that needs payment returns its terms as an error result. Sign them and call the tool again.</p>
+          <Code text={PAYMENT} label="MCP payment example" />
+        </section>
+      </div>
+    </>
   );
 }

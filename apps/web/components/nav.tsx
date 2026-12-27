@@ -12,14 +12,14 @@ export function Nav() {
   return (
     <header className="nav">
       <div className="wrap">
-        <Link href="/" className="brand"><Logo /></Link>
+        <Link href="/" className="brand"><Logo on="ink" /></Link>
         <button type="button" className="button small menu" aria-expanded={open} aria-controls="site-nav" onClick={() => setOpen(!open)}>{open ? "Close" : "Menu"}</button>
         <nav id="site-nav" aria-label="Main" data-open={open}>
           {LINKS.map(([href, label]) => (
             <Link key={href} href={href} aria-current={path === href ? "page" : undefined} onClick={() => setOpen(false)}>{label}</Link>
           ))}
         </nav>
-        <Link href="/mcp" className="button primary small connect">Connect an agent</Link>
+        <div className="aside"><Link href="/sandbox">Open the sandbox</Link><Link href="/mcp" className="button small">Connect an agent</Link></div>
       </div>
     </header>
   );

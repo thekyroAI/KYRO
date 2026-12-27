@@ -51,7 +51,7 @@ export function Receipts({ full = false }: { full?: boolean }) {
         </div>
       )}
       {(error || moreError) && <p className="notice bad" role="status">{error?.message ?? moreError}</p>}
-      <div className="card scroll">
+      <div className="card scroll" role="region" aria-label="Receipts" tabIndex={0}>
         <table>
           <thead><tr><th>Type</th><th>Payload hash</th><th>Source data</th><th>Payment</th><th>Checkpoint</th><th className="num">Issued</th>{full && <th><span className="muted">Details</span></th>}</tr></thead>
           <tbody>
@@ -75,7 +75,7 @@ export function Receipts({ full = false }: { full?: boolean }) {
       {full && cursor && <div><button type="button" className="button" onClick={more}>Load older receipts</button></div>}
       {selected && (
         <div className="stack" aria-live="polite">
-          <h3>Receipt {selected}</h3>
+          <h2 className="minor">Receipt {selected}</h2>
           {detail.data?.id === selected ? <Code json text={JSON.stringify(detail.data, null, 2)} label="receipt" /> : <p className="muted">{detail.error?.message ?? "Loading…"}</p>}
         </div>
       )}

@@ -15,19 +15,20 @@ export const metadata: Metadata = {
   applicationName: "KYRO",
   description: "Web and Robinhood Chain data, normalized and cryptographically signed, over REST and MCP.",
 };
-export const viewport: Viewport = { themeColor: "#F6F4EC" };
+export const viewport: Viewport = { themeColor: "#F4F4F0" };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <body>
+        <a className="skip" href="#content">Skip to the content</a>
         <TestBanner />
         <Nav />
-        <main>{children}</main>
+        <main id="content" tabIndex={-1}>{children}</main>
         <footer className="footer">
           <div className="wrap">
             <div className="about">
-              <div className="brand"><Logo /></div>
+              <div className="brand"><Logo on="dark" /></div>
               <p>Signed data for AI agents. KYRO is an independent project. It is not affiliated with Robinhood.</p>
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/mcp">MCP server</Link></nav>

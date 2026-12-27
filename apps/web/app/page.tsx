@@ -1,21 +1,28 @@
+import localFont from "next/font/local";
 import Link from "next/link";
 import { Instrument } from "@/components/instrument";
 import { Integration } from "@/components/integration";
+import { LiveBadge } from "@/components/live-badge";
 import { Metrics } from "@/components/metrics";
 import { Proofs } from "@/components/proofs";
 import { Receipts } from "@/components/receipts";
 import { Sandbox } from "@/components/sandbox";
 
+const instrumentSerif = localFont({ src: "./fonts/instrument-serif-latin-400-italic.woff2", weight: "400", style: "italic", fallback: ["Georgia", "serif"] });
+
 export default function Dashboard() {
   return (
     <>
-      <div className="wrap hero">
-        <div className="words">
-          <h1>Real data for AI agents.</h1>
-          <p>KYRO turns web documents and Robinhood Chain state into clean, typed JSON, and signs every response so your agent can check it before acting.</p>
-          <div className="actions"><Link className="button primary" href="/sandbox">Open the sandbox</Link><Link className="button" href="/mcp">Connect an agent</Link></div>
+      <div className="wrap stage">
+        <div className="view hero">
+          <Instrument />
+          <div className="words">
+            <LiveBadge />
+            <h1>Real data for <br />AI agents, <em className={instrumentSerif.className}>signed.</em></h1>
+            <p>KYRO turns web documents and Robinhood Chain state into clean, typed JSON, and signs every response so your agent can check it before acting.</p>
+            <div className="actions"><Link className="button" href="/sandbox">Open the sandbox</Link><Link className="button glass" href="/mcp">Connect an agent</Link></div>
+          </div>
         </div>
-        <Instrument />
       </div>
       <Metrics />
       <section className="wrap section">

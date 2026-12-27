@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
+import { PageHead } from "@/components/page-head";
 import { Receipts } from "@/components/receipts";
 
 export const metadata: Metadata = { title: "Receipts" };
 export default function Page() {
   return (
-    <div className="wrap page">
-      <div className="head"><div><h1>Receipts</h1><p>One entry for every signed response that was delivered. The contents of responses are not stored or shown.</p></div></div>
-      <Receipts full />
-    </div>
+    <>
+      <PageHead title="Receipts">One entry for every signed response that was delivered. The contents of responses are not stored or shown.</PageHead>
+      <div className="wrap page">
+        <Receipts full />
+      </div>
+    </>
   );
 }
