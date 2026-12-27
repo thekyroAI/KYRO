@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Logo } from "@/components/logo";
 import { Nav } from "@/components/nav";
+import { SocialLinks } from "@/components/social-links";
 import { TestBanner } from "@/components/test-banner";
 import { NETWORK } from "@/lib/network";
 import "./globals.css";
@@ -30,6 +31,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <div className="about">
               <div className="brand"><Logo /></div>
               <p>Signed data for AI agents. KYRO is an independent project. It is not affiliated with Robinhood.</p>
+              <SocialLinks />
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/mcp">MCP server</Link></nav>
             <nav aria-label="Documentation"><strong>Documentation</strong><Link href="/docs">API documentation</Link><Link href="/docs#verify">Verify a response</Link><Link href="/docs#payment">Payments</Link></nav>

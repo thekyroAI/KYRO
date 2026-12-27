@@ -169,6 +169,8 @@ code { font-family: var(--mono); font-size: .87em; color: var(--ink); }
 .footer .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 40px clamp(40px, 8vw, 120px); padding-block: 72px; }
 .footer .brand { color: var(--soft); }
 .footer .about p { margin-top: 18px; max-width: 30em; }
+.social { display: flex; gap: 4px; margin: 14px 0 0 -13px; padding: 0; list-style: none; }
+.social a { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; transition: color .15s; } .social a:hover { color: var(--lime); }
 .footer nav { display: grid; align-content: start; gap: 10px; } .footer strong { color: var(--white); font-weight: 500; }
 .footer nav a { text-decoration: none; } .footer nav a:hover { color: var(--lime); }
 
