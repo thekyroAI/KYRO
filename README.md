@@ -35,7 +35,7 @@ To show it to people elsewhere, behind a password and on a chain with an ID of i
 | `packages/contracts` | `CanonRegistry`, `CanonFeeVault`, `CanonStaking`, tests and deployment script |
 | `packages/demo-agents` | Market sentinel (MCP) and treasury auditor (REST) |
 
-Brand files are in `apps/web/public/brand`: the white symbol for dark backgrounds, the lime one for light backgrounds, and the app icon.
+Brand files are in `apps/web/public/brand`: the lime symbol, which the website uses on every background, the white one as it was supplied, and the app icon.
 
 The technical names still say `canon`, from before the product was called KYRO: the packages `@canon/*`, the contracts, `X-Canon-*` headers, `CANON_*` settings, MCP tools, and the names inside signatures, such as `CANON` and `CANON payment/2`. Responses that were already signed, and clients that check them, depend on these.
 

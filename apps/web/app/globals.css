@@ -167,7 +167,7 @@ td.wraps { white-space: normal; color: var(--body); }
 code { font-family: var(--mono); font-size: .87em; color: var(--ink); }
 .footer { background: var(--forest); color: #b5bcb4; font-size: 14.5px; }
 .footer .wrap { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 40px clamp(40px, 8vw, 120px); padding-block: 72px; }
-.footer .brand { color: var(--white); }
+.footer .brand { color: var(--soft); }
 .footer .about p { margin-top: 18px; max-width: 30em; }
 .footer nav { display: grid; align-content: start; gap: 10px; } .footer strong { color: var(--white); font-weight: 500; }
 .footer nav a { text-decoration: none; } .footer nav a:hover { color: var(--lime); }

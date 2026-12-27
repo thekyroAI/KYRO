@@ -28,7 +28,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <footer className="footer">
           <div className="wrap">
             <div className="about">
-              <div className="brand"><Logo on="dark" /></div>
+              <div className="brand"><Logo /></div>
               <p>Signed data for AI agents. KYRO is an independent project. It is not affiliated with Robinhood.</p>
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/mcp">MCP server</Link></nav>

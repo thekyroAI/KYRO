@@ -161,7 +161,7 @@ export function Sandbox() {
           </form>
         )}
         <div className="result" aria-live="polite" aria-busy={busy}>
-          {phase.is === "idle" && <div className="empty"><Symbol height={40} on="light" /><span>Run a request to see the signed response.</span></div>}
+          {phase.is === "idle" && <div className="empty"><Symbol height={40} /><span>Run a request to see the signed response.</span></div>}
           {phase.is === "busy" && <div className="empty">{phase.label}</div>}
           {phase.is === "failed" && <Failed {...phase} onRetry={(s) => void run(s.call, s.payment)} />}
           {phase.is === "unpaid" && <Unpaid terms={phase.terms} error={phase.error} onPay={() => void pay(phase.call, phase.terms)} />}
