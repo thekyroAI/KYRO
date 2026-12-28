@@ -63,6 +63,8 @@ It asks every endpoint, checks each signature, compares prices, balances and a t
 
 Build `Dockerfile.website` with `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_KYRO_SIGNER`, the address from step 1. On Railway they are variables of the service, with `RAILWAY_DOCKERFILE_PATH=Dockerfile.website`. They are fixed when it is built, so change one and build again. It describes no payments, because there are none.
 
+On Vercel there is no Dockerfile. Make a project of its own, with root directory `apps/web`, files outside it included, Node 22 and production branch `claude/adoring-bell-kuzaf7`. `apps/web/vercel.json` has the rest. Set these for Production only: `KYRO_MAINNET_WEBSITE=true`, `NEXT_PUBLIC_CHAIN_ID=4663`, `NEXT_PUBLIC_FREE=true`, `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_KYRO_SIGNER`. A build with one of them missing or wrong is refused. Then add the website's address to `CORS_ORIGINS` of the API, or browsers cannot read its answers.
+
 ## 5. Watch it
 
 | Watch | Every | Tell somebody if |

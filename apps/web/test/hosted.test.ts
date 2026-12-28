@@ -4,7 +4,7 @@ import { type IncomingMessage, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { toBackend } from "../lib/backend";
-import { PREVIEW_BRANCH, PREVIEW_CHAIN_ID, backendOf, isHosted, previewProblems, publicChainProblems } from "../lib/hosted";
+import { MAINNET_BRANCH, PREVIEW_BRANCH, PREVIEW_CHAIN_ID, backendOf, isHosted, previewProblems, publicChainProblems } from "../lib/hosted";
 
 const PASSWORD = "a long: password";
 const BASIC = `Basic ${Buffer.from(`website:${PASSWORD}`).toString("base64")}`;
@@ -53,7 +53,7 @@ describe("what may be built for a hosted preview", () => {
   });
   it("agrees with vercel.json and with the staging stack", () => {
     const vercel = JSON.parse(text("../vercel.json"));
-    expect(vercel.git.deploymentEnabled).toEqual({ "**": false, [PREVIEW_BRANCH]: true });
+    expect(vercel.git.deploymentEnabled).toEqual({ "**": false, [PREVIEW_BRANCH]: true, [MAINNET_BRANCH]: true });
     expect(vercel.buildCommand).toContain("KYRO_HOSTED_PREVIEW=1 ");
     expect(text("../../api/test/staging-website.ts").replaceAll("_", "")).toContain(`STAGINGCHAINID = ${PREVIEW_CHAIN_ID};`);
     expect(text("../../api/test/staging-stack.ts")).toMatch(/import \{.*\bSTAGING_CHAIN_ID\b.*\} from "\.\/staging-website\.js"/);

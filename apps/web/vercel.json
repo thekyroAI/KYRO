@@ -6,7 +6,8 @@
   "git": {
     "deploymentEnabled": {
       "**": false,
-      "claude/magical-mccarthy-w1y9i8": true
+      "claude/magical-mccarthy-w1y9i8": true,
+      "claude/adoring-bell-kuzaf7": true
     }
   }
 }

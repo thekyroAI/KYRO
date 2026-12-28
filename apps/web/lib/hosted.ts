@@ -3,8 +3,10 @@ import { ROBINHOOD_CHAIN_ID, profileOf } from "@kyro/core/networks";
 /** What a build for a hosted preview must have. */
 type Env = Record<string, string | undefined>;
 
-/** The one branch that may be built there. The same as in vercel.json. */
+/** The one branch that may be built there as a preview. The same as in vercel.json. */
 export const PREVIEW_BRANCH = "claude/magical-mccarthy-w1y9i8";
+/** The branch of the mainnet website, on Vercel too. The same as in vercel.json. */
+export const MAINNET_BRANCH = "claude/adoring-bell-kuzaf7";
 /** The private chain of `pnpm stack:staging`. */
 export const PREVIEW_CHAIN_ID = "846630999";
 
@@ -30,7 +32,7 @@ const sharedSecrets = (env: Env) => Object.keys(env).filter((name) => /^NEXT_PUB
 /** For any build, hosted or not: a wallet that all visitors share has no place on a chain that others use too, the testnet included. */
 export const publicChainProblems = (env: Env): string[] => (profileOf(Number(env.NEXT_PUBLIC_CHAIN_ID)) ? sharedSecrets(env) : []);
 
-/** The website of the free API on Robinhood Chain. Dockerfile.website sets this. */
+/** The website of the free API on Robinhood Chain. Dockerfile.website sets this, and on Vercel the project's settings do. */
 export const isMainnetWebsite = (env: Env) => env.KYRO_MAINNET_WEBSITE === "true";
 /** By name, never with a value. */
 export function mainnetProblems(env: Env): string[] {
@@ -43,6 +45,8 @@ export function mainnetProblems(env: Env): string[] {
   if (env.NEXT_PUBLIC_FREE !== "true") problems.push("NEXT_PUBLIC_FREE must be true, because this API takes no payments");
   // What belongs to payments or to a test. The free website has neither.
   for (const name of ["NEXT_PUBLIC_TEST_ENVIRONMENT", "NEXT_PUBLIC_TEST_TOKEN", "NEXT_PUBLIC_USDG_ADDRESS", "NEXT_PUBLIC_KYRO_VAULT", "NEXT_PUBLIC_OPERATOR_LIST", "BACKEND_URL", "BACKEND_PASSWORD"]) if (env[name]) problems.push(`${name} must not be set`);
+  if (isHosted(env) && env.VERCEL_ENV !== "production") problems.push("VERCEL_ENV is not production: the API answers one address of this website only");
+  if (isHosted(env) && env.VERCEL_GIT_COMMIT_REF !== MAINNET_BRANCH) problems.push(`VERCEL_GIT_COMMIT_REF is not ${MAINNET_BRANCH}`);
   return problems;
 }
 
