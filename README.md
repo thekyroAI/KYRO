@@ -1,1 +1,1 @@
-# CANON
+# KYRO
