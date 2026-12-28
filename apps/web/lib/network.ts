@@ -7,7 +7,7 @@ const MAINNET_RPC = "https://rpc.mainnet.chain.robinhood.com";
 export interface Network {
   chainId: number;
   rpcUrl: string;
-  /** Shows the banner. Always so on another chain than the real one. */
+  /** Shows the note about the test environment in the header. Always so on another chain than the real one. */
   test: boolean;
   /** A shared wallet with worthless test tokens, whose key every visitor can read. Never on the real chain. */
   walletKey: Hex | null;

@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import { Logo } from "@/components/logo";
 import { Nav } from "@/components/nav";
 import { SocialLinks } from "@/components/social-links";
-import { TestBanner } from "@/components/test-banner";
 import { NETWORK } from "@/lib/network";
 import "./globals.css";
 
@@ -23,7 +22,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <body>
         <a className="skip" href="#content">Skip to the content</a>
-        <TestBanner />
         <Nav />
         <main id="content" tabIndex={-1}>{children}</main>
         <footer className="footer">
