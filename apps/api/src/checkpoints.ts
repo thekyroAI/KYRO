@@ -1,5 +1,5 @@
 import { setImmediate as pause } from "node:timers/promises";
-import { type ChainContext, CanonError, nextLevel, optionalRead, proofFrom, receiptLeaf, rpc, unixSeconds } from "@canon/core";
+import { type ChainContext, KyroError, nextLevel, optionalRead, proofFrom, receiptLeaf, rpc, unixSeconds } from "@kyro/core";
 import type { FastifyBaseLogger } from "fastify";
 import { BaseError, ContractFunctionRevertedError, type Hex, createWalletClient, http, zeroHash } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -9,7 +9,7 @@ import type { CheckpointRow, LeafRow, Receipt, Store } from "./db/store.js";
 
 const MAX_LEAVES = 5000;
 
-/** What CANON signed last: the correction if there is one, and else the envelope. Whoever has that gets the same leaf. */
+/** What Kyro signed last: the correction if there is one, and else the envelope. Whoever has that gets the same leaf. */
 const signedPayment = (payment: LeafRow["payment"]) =>
   payment?.status === "signed" || payment?.status === "reversed" ? ((payment.correction ? null : payment.signedTransactionHash) ?? payment.transactionHash) : null;
 const leafFields = ({ call, payment }: LeafRow) => ({
@@ -78,7 +78,7 @@ export class Checkpoints {
     const address = env.REGISTRY_ADDRESS;
     // The registry accepts checkpoints from an oracle signer or the owner.
     const key = env.CHECKPOINT_PRIVATE_KEY ?? env.ORACLE_PRIVATE_KEY;
-    if (!address || !key) throw new CanonError("SOURCE_NOT_CONFIGURED", "Checkpoints need REGISTRY_ADDRESS and ORACLE_PRIVATE_KEY");
+    if (!address || !key) throw new KyroError("SOURCE_NOT_CONFIGURED", "Checkpoints need REGISTRY_ADDRESS and ORACLE_PRIVATE_KEY");
     await this.chain.assertChain();
     const { client } = this.chain;
     // Finish an interrupted checkpoint before starting another. The wait lets the chain clock catch up with ours.
@@ -98,16 +98,16 @@ export class Checkpoints {
         client.simulateContract({ account, address, abi: registryAbi, functionName: "commitCheckpoint", args }).catch((error: unknown) => {
           const revert = error instanceof BaseError ? error.walk((e) => e instanceof ContractFunctionRevertedError) : null;
           if (!(revert instanceof ContractFunctionRevertedError)) throw error;
-          throw new CanonError("UPSTREAM_INVALID", `The registry refused the checkpoint: ${revert.data?.errorName ?? "unknown reason"}`);
+          throw new KyroError("UPSTREAM_INVALID", `The registry refused the checkpoint: ${revert.data?.errorName ?? "unknown reason"}`);
         }),
       );
       const wallet = createWalletClient({ account, chain: client.chain, transport: http(this.config.chain.rpcUrl) });
       transactionHash = await rpc(wallet.writeContract(request));
       await this.store.markCheckpoint(checkpoint.id, { transactionHash });
       const receipt = await rpc(client.waitForTransactionReceipt({ hash: transactionHash as Hex, timeout: 60_000 }));
-      if (receipt.status !== "success") throw new CanonError("UPSTREAM_INVALID", "The checkpoint transaction reverted");
+      if (receipt.status !== "success") throw new KyroError("UPSTREAM_INVALID", "The checkpoint transaction reverted");
       onchainId = await rpc(client.readContract({ address, abi: registryAbi, functionName: "checkpointIdOfRoot", args: [root] }));
-      if (onchainId === 0n) throw new CanonError("UPSTREAM_INVALID", "The registry did not record the checkpoint");
+      if (onchainId === 0n) throw new KyroError("UPSTREAM_INVALID", "The registry did not record the checkpoint");
     } else if (!transactionHash) {
       const blockNumber = await rpc(client.getBlockNumber());
       const events = await client

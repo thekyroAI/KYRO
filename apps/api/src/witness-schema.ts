@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ClientBase } from "pg";
-import { type OperatorList, contentHash, listText, parseList } from "@canon/core";
+import { type OperatorList, contentHash, listText, parseList } from "@kyro/core";
 import type { Store } from "./db/store.js";
 import { GENESIS, WITNESS_VERSION, compareHistories, nextHead, readEntries } from "./witness.js";
 

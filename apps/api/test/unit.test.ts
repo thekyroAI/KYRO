@@ -34,7 +34,10 @@ describe("configuration", () => {
     [{ CHECKPOINT_PRIVATE_KEY: KEY, X402_FACILITATOR_PRIVATE_KEY: KEY }, /wallet of its own/],
     [{ PRICE_QUOTE: "0.0000001" }, /PRICE_QUOTE/],
     [{ CHECKPOINT_INTERVAL_SECONDS: "60" }, /REGISTRY_ADDRESS/],
-    [{ CORS_ORIGINS: "*" }, /CORS_ORIGINS/],
+    [{ NODE_ENV: "production", CORS_ORIGINS: "*" }, /CORS_ORIGINS: \* is refused/],
+    [{ CORS_ORIGINS: "https://a.example/path" }, /CORS_ORIGINS/],
+    [{ TIER_RATE_LIMITS: "60,60,1200,6000" }, /TIER_RATE_LIMITS/],
+    [{ CHAIN_ID: "846630999", RPC_URL: "http://127.0.0.1:1", USDG_ADDRESS: A, EXPLORER_URL: "https://robinhoodchain.blockscout.com" }, /EXPLORER_URL/],
     [{ EQUITY_LISTINGS: "{" }, /EQUITY_LISTINGS/],
     [{ RPC_URL: "https://a.example/one", RPC_URL_SECOND: "https://a.example/two" }, /RPC_URL_SECOND: must be another provider/],
     [{ NODE_ENV: "production", RPC_URL: "https://one.provider.example/k", RPC_URL_SECOND: "https://two.provider.example/k" }, /RPC_URL_SECOND: must be another provider/],
@@ -47,6 +50,47 @@ describe("configuration", () => {
     expect(() => loadConfig(env)).toThrow(/ORACLE_PRIVATE_KEY/);
     expect(() => loadConfig({ ...env, ORACLE_PRIVATE_KEY: KEY })).not.toThrow();
     expect(() => loadConfig({ ...env, CHECKPOINT_PRIVATE_KEY: KEY })).not.toThrow();
+  });
+  it("keeps every value that Robinhood Chain had before there were profiles", () => {
+    const { chain } = loadConfig({});
+    expect(chain).toMatchObject({
+      chainId: 4663, rpcUrl: "https://rpc.mainnet.chain.robinhood.com", explorerUrl: "https://robinhoodchain.blockscout.com", usdg: A, weth: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
+      uniswapV2Factory: "0x8bcEaA40B9AcdfAedF85AdF4FF01F5Ad6517937f", uniswapV3Factory: "0x1f7d7550B1b028f7571E69A784071F0205FD2EfA", uniswapV4StateView: "0xF3334192D15450CdD385c8B70e03f9A6bD9E673b",
+      aero: { slipstreamFactory: "0xc63d7338c178e805c544B8f897066bD3BBcBE136", volatileFactory: "0x8E6a9FCd1d638CC760Ffba397605Fe3355dE76D2" },
+      ramses: { v3Factory: "0xE0c4ceb92d08CA985bB70fe0a22fEb121A9854A8", pairFactory: "0x43B2Bf9f33036a02fC7A00935571c2A6b0108e66", dlmmFactory: "0xdcD5F77697914E27f56FD263EF82923C8524AbAc" },
+    });
+    expect(Object.keys(chain.equities)).toEqual(["AAPL", "NVDA", "TSLA"]);
+    expect(loadConfig({ UNISWAP_V2_FACTORY: "off" }).chain).toMatchObject({ uniswapV2Factory: null, uniswapV3Factory: chain.uniswapV3Factory });
+  });
+  const OWN = `0x${"12".repeat(20)}`;
+  it("gives the testnet nothing but what is verified for it, and says what is missing", () => {
+    expect(() => loadConfig({ CHAIN_ID: "46630" })).toThrow(/USDG_ADDRESS: required, because no verified value is known for Robinhood Chain Testnet/);
+    const { chain } = loadConfig({ CHAIN_ID: "46630", USDG_ADDRESS: OWN });
+    const off = { uniswapV2Factory: null, uniswapV3Factory: null, uniswapV4StateView: null, aero: { slipstreamFactory: null, volatileFactory: null }, ramses: { v3Factory: null, pairFactory: null, dlmmFactory: null } };
+    expect(chain).toMatchObject({ rpcUrl: "https://rpc.testnet.chain.robinhood.com", explorerUrl: "https://explorer.testnet.chain.robinhood.com", usdg: OWN, weth: null, equities: {}, ...off });
+    expect(loadConfig({ CHAIN_ID: "31337", RPC_URL: "http://127.0.0.1:1", USDG_ADDRESS: OWN }).chain).toMatchObject({ explorerUrl: null, usdg: OWN, weth: null, equities: {}, ...off });
+  });
+  it("needs a private chain to say where it is", () => {
+    expect(() => loadConfig({ CHAIN_ID: "31337" })).toThrow(/RPC_URL: required[\s\S]*USDG_ADDRESS: required/);
+    // A stand-in at the address of the real token is what the tests and the staging stack use.
+    expect(loadConfig({ CHAIN_ID: "31337", RPC_URL: "http://127.0.0.1:1", USDG_ADDRESS: A }).chain.usdg).toBe(A);
+  });
+  const MAIN = loadConfig({}).chain;
+  const { token, feed } = MAIN.equities.AAPL!;
+  it.each([
+    ["RPC_URL", "https://rpc.mainnet.chain.robinhood.com"], ["RPC_URL", "https://RPC.mainnet.chain.robinhood.com:443/x"], ["RPC_URL_SECOND", MAIN.rpcUrl], ["EXPLORER_URL", MAIN.explorerUrl as string],
+    ["USDG_ADDRESS", A], ["USDG_ADDRESS", A.toLowerCase()], ["WETH_ADDRESS", MAIN.weth as string], ["UNISWAP_V2_FACTORY", MAIN.uniswapV2Factory as string], ["UNISWAP_V3_FACTORY", MAIN.uniswapV3Factory as string],
+    ["UNISWAP_V4_STATE_VIEW", MAIN.uniswapV4StateView as string], ["AERO_SLIPSTREAM_FACTORY", MAIN.aero.slipstreamFactory as string], ["AERO_VOLATILE_FACTORY", MAIN.aero.volatileFactory as string],
+    ["RAMSES_V3_FACTORY", MAIN.ramses.v3Factory as string], ["RAMSES_PAIR_FACTORY", MAIN.ramses.pairFactory as string], ["RAMSES_DLMM_FACTORY", MAIN.ramses.dlmmFactory as string],
+    ["EQUITY_LISTINGS", JSON.stringify({ X: { token, feed: OWN } })], ["EQUITY_LISTINGS", JSON.stringify({ X: { token: OWN, feed } })],
+  ])("does not start on the testnet with the real chain's %s", (name, value) => {
+    expect(() => loadConfig({ CHAIN_ID: "46630", USDG_ADDRESS: OWN, [name]: value })).toThrow(new RegExp(`${name}.*: this belongs to Robinhood Chain, and CHAIN_ID is 46630`));
+  });
+  it.each([
+    ["RPC_URL", "https://rpc.testnet.chain.robinhood.com"], ["RPC_URL_SECOND", "https://rpc.testnet.chain.robinhood.com/"], ["EXPLORER_URL", "https://explorer.testnet.chain.robinhood.com"],
+  ])("does not start on the real chain, or a private one, with the testnet's %s", (name, value) => {
+    expect(() => loadConfig({ [name]: value })).toThrow(new RegExp(`${name}: this belongs to Robinhood Chain Testnet, and CHAIN_ID is 4663`));
+    expect(() => loadConfig({ CHAIN_ID: "31337", RPC_URL: "http://127.0.0.1:1", USDG_ADDRESS: OWN, [name]: value })).toThrow(/this belongs to Robinhood Chain Testnet/);
   });
   it("never prints a rejected secret", () => {
     try {
@@ -74,7 +118,7 @@ describe.each([["sqlite", () => openStore(":memory:")], ["postgres", pgStore]] a
   });
   const call = (issuedAt: number) => ({
     endpoint: "/v1/quote", transport: "rest" as const, payloadHash: "same for all", nonce: randomUUID(), signer: "0xs", signature: randomUUID(), issuedAt, expiresAt: issuedAt + 1000,
-    isStale: false, latencyMs: 1, paymentId: null, format: "canon/3",
+    isStale: false, sourceType: null, latencyMs: 1, paymentId: null, format: "kyro.v1",
   });
   const content = (n = "1") => ({ payload: `{"n":${n}}`, payloadHash: `ph${n}`, responseNonce: `rn${n}`, readAt: 1, clientNonce: false });
   const transfer = (tx = "0x1", transferLogIndex = 1) => ({ transactionHash: tx, transferLogIndex, blockNumber: "9" });

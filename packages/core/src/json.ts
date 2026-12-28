@@ -2,7 +2,7 @@ import canonicalize from "canonicalize";
 
 /**
  * Checks a value has exactly one RFC 8785 form that any language reproduces. RFC 8785 allows floats, but
- * CANON does not: fractions and large numbers must be decimal strings, so no consumer can lose precision.
+ * Kyro does not: fractions and large numbers must be decimal strings, so no consumer can lose precision.
  */
 function assertCanonical(value: unknown, path: string, depth: number): void {
   if (depth > 100) throw new TypeError(`${path}: nesting exceeds 100 levels`);

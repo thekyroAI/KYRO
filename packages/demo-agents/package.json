@@ -1,5 +1,5 @@
 {
-  "name": "@canon/demo-agents",
+  "name": "@kyro/demo-agents",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "demo": "pnpm agent:market && pnpm agent:treasury"
   },
   "dependencies": {
-    "@canon/core": "workspace:*",
+    "@kyro/core": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@x402/core": "^2.35.0",
     "viem": "^2.58.15"

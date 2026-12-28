@@ -9,9 +9,12 @@ import { createHash } from "node:crypto";
 import { cpSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ROBINHOOD_CHAIN_ID, profileOf } from "@kyro/core/networks";
 
 /** Not in use by any public chain that viem knows. A signature for it is worth nothing on Robinhood Chain. */
 export const STAGING_CHAIN_ID = 846_630_999;
+/** The stand-in for USDG is at the address of the real one, on this private chain only. Said here, because no chain gets a value from another one by itself. */
+export const STAGING_USDG = profileOf(ROBINHOOD_CHAIN_ID)?.usdg as string;
 /**
  * How many old states of the chain stay on the disk. The API, the checker and the keepers read the state of blocks near the last one
  * only. What is older they find in receipts and events, which all stay. With 500, the disk of a small host is full within days.
@@ -22,17 +25,17 @@ export const NEXT = join(WEB, "node_modules/next/dist/bin/next");
 
 const hex = (name: string, length: number) => `0x${createHash("sha256").update(`stand-in for ${name}`).digest("hex").slice(0, length)}`;
 const STAND_IN_URL = "https://stand-in-for-the-staging-url.invalid";
-/** What the website is told about this start. All of it can be read by every visitor. */
+/** What the website is told about this start. All of it can be read by every visitor, so no key may ever be among it. */
 const STAND_INS = {
-  NEXT_PUBLIC_CANON_SIGNER: hex("signer", 40), NEXT_PUBLIC_OPERATOR_LIST: `1:${hex("list", 64)}`, NEXT_PUBLIC_CANON_VAULT: hex("vault", 40),
-  NEXT_PUBLIC_TEST_WALLET_KEY: hex("wallet", 64), NEXT_PUBLIC_TEST_TOKEN: hex("token", 40),
+  NEXT_PUBLIC_KYRO_SIGNER: hex("signer", 40), NEXT_PUBLIC_OPERATOR_LIST: `1:${hex("list", 64)}`, NEXT_PUBLIC_KYRO_VAULT: hex("vault", 40),
+  NEXT_PUBLIC_TEST_TOKEN: hex("token", 40),
 };
 export type Site = Record<keyof typeof STAND_INS, string>;
 
 /** Only what is named here, so that the password and the keys of the stack never reach the website. */
 export const websiteEnv = (url: string, site: Site) => ({
   PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1",
-  NEXT_PUBLIC_CHAIN_ID: String(STAGING_CHAIN_ID), NEXT_PUBLIC_API_URL: `${url}/api`, NEXT_PUBLIC_RPC_URL: `${url}/rpc`, ...site,
+  NEXT_PUBLIC_CHAIN_ID: String(STAGING_CHAIN_ID), NEXT_PUBLIC_API_URL: `${url}/api`, NEXT_PUBLIC_RPC_URL: `${url}/rpc`, NEXT_PUBLIC_USDG_ADDRESS: STAGING_USDG, ...site,
 }) as unknown as NodeJS.ProcessEnv;
 
 const filesIn = (folder: string) => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));

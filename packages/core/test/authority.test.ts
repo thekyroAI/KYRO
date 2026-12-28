@@ -15,19 +15,19 @@ const h = (n: number) => pad(numberToHex(n)) as Hex;
 type Operator = OperatorList["operators"][number];
 async function enrol(name: string, change: Partial<Operator> = {}, by = names[name] as number): Promise<Operator> {
   const base = { person: name, login: name, key: small(names[name] as number), from: NOW - DAY, until: NOW + 60 * DAY, challenge: h(7), enrolledAt: NOW - DAY, ...change };
-  return { ...base, proof: change.proof ?? (await account(by).signTypedData(enrolmentTypedData("canon", 4663, base))) };
+  return { ...base, proof: change.proof ?? (await account(by).signTypedData(enrolmentTypedData("kyro", 4663, base))) };
 }
 let first: OperatorList;
 beforeAll(async () => {
   first = {
-    format: "CANON operators/1", deployment: "canon", chainId: 4663, version: 1, previous: null, revoked: [], operators: await Promise.all(["alice", "bob", "carol"].map((name) => enrol(name))),
+    format: "KYRO operators/1", deployment: "kyro", chainId: 4663, version: 1, previous: null, revoked: [], operators: await Promise.all(["alice", "bob", "carol"].map((name) => enrol(name))),
     recovery: { officer: small(11), witnessOwner: small(12), deployer: small(13) },
     terms: { vaults: [small(50)], assets: [small(51)], refundWallet: small(52), checker: small(53), prices: { "/v1/quote": "5000" }, discountsBps: [0, 500, 1500, 3000] },
     rpc: { providers: [{ company: "one", hosts: ["one.test"] }, { company: "two", hosts: ["two.test:8545"] }], level: 2, until: NOW + 60 * DAY, record: h(9) },
   };
 });
 const approval = (change: Partial<Approval> = {}): Approval => ({
-  deployment: "canon", chainId: 4663, action: "release", target: "payment", content: ZERO_HASH, seq: 5, head: h(5), listVersion: 1, listHash: contentHash(listText(first)), requestId: h(77), issuedAt: NOW, expiresAt: NOW + HOUR, ...change,
+  deployment: "kyro", chainId: 4663, action: "release", target: "payment", content: ZERO_HASH, seq: 5, head: h(5), listVersion: 1, listHash: contentHash(listText(first)), requestId: h(77), issuedAt: NOW, expiresAt: NOW + HOUR, ...change,
 });
 const signed = async (a: Approval, who: string[]) => Object.fromEntries(await Promise.all(who.map(async (name) => [name, await account(names[name] as number).signTypedData(approvalTypedData(a))]))) as Record<string, Hex>;
 const judge = async (a: Approval, who: string[] | Record<string, string> = ["alice", "bob"], more: Partial<Parameters<typeof approvalProblem>[2]> = {}) =>
@@ -133,7 +133,7 @@ describe("a list of operators", () => {
   it("is read only in the form that was hashed", () => {
     const text = listText(first);
     expect(parseList(text)).toEqual(first);
-    for (const other of [JSON.stringify(first, null, 1), text.replace("{", '{"extra":1,'), text.replace('"canon"', '""'), text.replace(small(50), account(50).address)]) expect(() => parseList(other), other.slice(0, 60)).toThrow(/not (a list|in the canonical form)/);
+    for (const other of [JSON.stringify(first, null, 1), text.replace("{", '{"extra":1,'), text.replace('"kyro"', '""'), text.replace(small(50), account(50).address)]) expect(() => parseList(other), other.slice(0, 60)).toThrow(/not (a list|in the canonical form)/);
   });
 
   it("begins with three operators who showed that they have their keys", async () => {

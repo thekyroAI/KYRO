@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import {
-  type Attestation, type AttestationInput, type CanonicalEnvelope, type CanonicalPayload, type ChainContext, CanonError, type EndpointPath, type HandlerResult, type PaymentBinding, type Release, type VerificationResult, amountFromUnits, buildPayload,
+  type Attestation, type AttestationInput, type CanonicalEnvelope, type CanonicalPayload, type ChainContext, KyroError, type EndpointPath, type HandlerResult, type PaymentBinding, type Release, type VerificationResult, amountFromUnits, buildPayload,
   canonicalJson, createChain, createParser, createQuoteReader, dexInput, hashPayload, normalize, normalizeInput, quoteInput, randomNonce, readDex, readTransaction, readWallet,
-  rpc, signAttestation, signEnvelope, optionalRead, txInput, LEGACY_VERSION, checkAttestation, checkLegacyAttestation, verifyArchived, verifyCanonicalEnvelope, walletInput, ATTESTATION_TYPES, attestationDomain, SCHEMA_VERSION, DEFAULT_HTTP,
-  type HttpOptions,
-} from "@canon/core";
+  SIGNING, rpc, signAttestation, signEnvelope, optionalRead, txInput, isLegacyVersion, checkAttestation, checkLegacyAttestation, verifyArchived, verifyCanonicalEnvelope, walletInput, ATTESTATION_TYPES, attestationDomain, SCHEMA_VERSION, DEFAULT_HTTP,
+  type HttpOptions, ROBINHOOD_CHAIN_ID, chainName, explorerLink, isPublicUrl,
+} from "@kyro/core";
 import type { PaymentRequired, SettleResponse } from "@x402/core/types";
 import type { FastifyBaseLogger } from "fastify";
 import { type Hex, type LocalAccount, keccak256, stringToHex } from "viem";
@@ -37,34 +37,37 @@ export interface Endpoint {
 /** The one definition of every paid operation. REST routes, MCP tools, OpenAPI and llms.txt all come from here. */
 export const ENDPOINTS: readonly Endpoint[] = [
   {
-    method: "POST", path: "/v1/normalize", tool: "canon_normalize", title: "Normalize web data",
+    method: "POST", path: "/v1/normalize", tool: "kyro_normalize", title: "Normalize web data",
     description: "Convert a JSON, CSV, XML, RSS, Atom or SEC EDGAR document into typed records. Numbers become exact decimal strings. Provide the document inline or as a public https URL.",
     input: normalizeInput,
   },
   {
-    method: "GET", path: "/v1/quote", tool: "canon_stock_quote", title: "Stock quote",
+    method: "GET", path: "/v1/quote", tool: "kyro_stock_quote", title: "Stock quote",
     description: "Latest US equity price from an onchain Chainlink feed or a configured market data provider. Check `basis`: a per_token price covers one Stock Token, which can differ from one share.",
     input: quoteInput,
   },
   {
-    method: "GET", path: "/v1/dex/liquidity", tool: "canon_dex_liquidity", title: "DEX liquidity",
+    method: "GET", path: "/v1/dex/liquidity", tool: "kyro_dex_liquidity", title: "DEX liquidity",
     description: "Prices and liquidity for a token against its `pair` token (USDG unless given) across Uniswap v2, v3 and v4, Aero and Ramses on Robinhood Chain, all read at one block.",
     input: dexInput,
   },
   {
-    method: "GET", path: "/v1/wallet/state", tool: "canon_wallet_state", title: "Wallet state",
+    method: "GET", path: "/v1/wallet/state", tool: "kyro_wallet_state", title: "Wallet state",
     description: "ETH, USDG, WETH, Stock Token and requested ERC-20 balances of an address on Robinhood Chain, all read at one block.",
     input: walletInput,
   },
   {
-    method: "GET", path: "/v1/tx/decode", tool: "canon_tx_decode", title: "Decode transaction",
+    method: "GET", path: "/v1/tx/decode", tool: "kyro_tx_decode", title: "Decode transaction",
     description: "Status, fee, decoded call, token transfers and events of a Robinhood Chain transaction. Calls and events that are not recognized are labelled as such.",
     input: txInput,
   },
 ];
 
+/** The same text for every chain, with the name of the one that this API reads. */
+export const textFor = (text: string, chainId: number): string => text.replaceAll("Robinhood Chain", chainName(chainId));
+
 export const verifyInput = z.strictObject({
-  envelope: z.record(z.string(), z.unknown()).describe("A complete KYRO envelope, exactly as received"),
+  envelope: z.record(z.string(), z.unknown()).describe("A complete Kyro envelope, exactly as received"),
   expectedSigner: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional().describe("Signer to require (default: this oracle's signer)"),
 });
 
@@ -93,6 +96,21 @@ export interface DataRequest {
   retrievalNonce?: string | undefined;
 }
 
+/**
+ * A client of the standard x402 library can send its secret only inside the payment. It is taken out here, before the payment
+ * goes to a facilitator or into a record. If it was sent in both places, they have to agree.
+ */
+export function withoutSecret(payment: unknown, retrievalNonce: string | undefined): Pick<DataRequest, "payment" | "retrievalNonce"> {
+  const inner = (payment as { payload?: unknown } | null | undefined)?.payload;
+  if (typeof inner !== "object" || inner === null || !("retrievalNonce" in inner)) return { payment, retrievalNonce };
+  const { retrievalNonce: inside, ...payload } = inner as Record<string, unknown>;
+  const agree = typeof inside === "string" && (retrievalNonce === undefined || retrievalNonce === inside);
+  return { payment: { ...(payment as object), payload }, retrievalNonce: agree ? inside : undefined };
+}
+
+/** Where a client can reach something. Null for an address on this machine or in a private network, which is nobody else's business. */
+const publicOnly = (urls: readonly string[] | undefined) => (urls?.every(isPublicUrl) ? urls : null);
+
 /** The body of a 402. */
 export type Refusal = PaymentRequired & { payment?: PaymentView };
 
@@ -102,12 +120,12 @@ export interface CallResult {
   settlement: SettleResponse | null;
 }
 
-/** Services that CANON asks over the internet. */
+/** Services that Kyro asks over the internet. */
 type Provider = "sec" | "finnhub" | "twelvedata";
 
 const NONCE = /^0x[0-9a-f]{64}$/;
 
-export class CanonService {
+export class KyroService {
   readonly chain: ChainContext;
   readonly access: AccessControl;
   readonly checkpoints: Checkpoints;
@@ -131,7 +149,7 @@ export class CanonService {
     readonly log: FastifyBaseLogger,
   ) {
     const { env } = config;
-    this.chain = createChain(config.chain);
+    this.chain = createChain(config.chain, { fallbackUrl: env.RPC_URL_FALLBACK, notify: (message) => log.warn(message) });
     this.#freeSigner = env.FREE_SIGNER_PRIVATE_KEY ? privateKeyToAccount(env.FREE_SIGNER_PRIVATE_KEY) : signer;
     this.access = new AccessControl(config, this.chain);
     this.checkpoints = new Checkpoints(config, this.chain, store, log);
@@ -159,7 +177,7 @@ export class CanonService {
     try {
       return retrievalNonce !== undefined && isPayer(row, this.#requestHash(endpoint, input, nonce), retrievalNonce);
     } catch (error) {
-      if (error instanceof CanonError || error instanceof z.ZodError) return false;
+      if (error instanceof KyroError || error instanceof z.ZodError) return false;
       throw error;
     }
   }
@@ -176,7 +194,7 @@ export class CanonService {
     if (error instanceof PaymentRequiredError) {
       const required = { ...error.required, error: withPayment(error.message, state) };
       if (!state || state.mayPayAgain) return { status: 402, required, body: { ...required, ...payment } };
-      error = new CanonError("PAYMENT_ERROR", error.message);
+      error = new KyroError("PAYMENT_ERROR", error.message);
     }
     const { status, body } = publicError(error);
     return { status, required: null, body: { error: { ...body.error, message: withPayment(body.error.message, state) }, ...payment } };
@@ -215,7 +233,7 @@ export class CanonService {
   /** Checks a request before anyone is asked to pay for it, and gives it one identity across REST and MCP. */
   #requestHash(endpoint: Endpoint, rawInput: unknown, nonce: string | undefined): Hex {
     const input = JSON.parse(JSON.stringify(endpoint.input.parse(rawInput))) as unknown;
-    if (nonce !== undefined && !NONCE.test(nonce)) throw new CanonError("INVALID_REQUEST", "The nonce must be 0x followed by 64 lowercase hex digits");
+    if (nonce !== undefined && !NONCE.test(nonce)) throw new KyroError("INVALID_REQUEST", "The nonce must be 0x followed by 64 lowercase hex digits");
     return keccak256(stringToHex(canonicalJson({ endpoint: endpoint.path, input, nonce: nonce ?? null })));
   }
 
@@ -232,9 +250,9 @@ export class CanonService {
     return envelope;
   }
 
-  #callRecord({ schemaVersion, endpoint, isStale, attestation: a }: CanonicalEnvelope, transport: CallContext["transport"], started: number): NewCall {
+  #callRecord({ schemaVersion, endpoint, sourceType, isStale, attestation: a }: CanonicalEnvelope, transport: CallContext["transport"], started: number): NewCall {
     return {
-      format: schemaVersion, endpoint, transport, payloadHash: a.payloadHash, nonce: a.nonce, signer: a.signer, signature: a.signature, issuedAt: Date.parse(a.issuedAt),
+      format: schemaVersion, endpoint, sourceType, transport, payloadHash: a.payloadHash, nonce: a.nonce, signer: a.signer, signature: a.signature, issuedAt: Date.parse(a.issuedAt),
       expiresAt: Date.parse(a.expiresAt), isStale, latencyMs: Date.now() - started, paymentId: null,
     };
   }
@@ -243,7 +261,7 @@ export class CanonService {
     const started = Date.now();
     const { nonce, retrievalNonce } = context;
     const requestHash = this.#requestHash(endpoint, rawInput, nonce);
-    if (nonce !== undefined && nonce === retrievalNonce) throw new CanonError("INVALID_REQUEST", "The retrieval nonce is a secret and must differ from the response nonce, which is public");
+    if (nonce !== undefined && nonce === retrievalNonce) throw new KyroError("INVALID_REQUEST", "The retrieval nonce is a secret and must differ from the response nonce, which is public");
     const request: PaidRequest = {
       endpoint: endpoint.path, description: endpoint.title, url: `${this.config.publicUrl}${context.transport === "mcp" ? "/mcp" : endpoint.path}`,
       units: this.payments.enforced ? this.access.price(this.config.prices[endpoint.path], context.access.tier) : 0n,
@@ -252,7 +270,7 @@ export class CanonService {
     const held = await this.payments.open(request);
     if (held) return this.#paid(this.payments, held, request, () => this.#read(endpoint, rawInput, context), context, started);
 
-    if (nonce !== undefined && !(await this.store.claimNonce(nonce))) throw new CanonError("NONCE_REUSED", "This nonce was already used");
+    if (nonce !== undefined && !(await this.store.claimNonce(nonce))) throw new KyroError("NONCE_REUSED", "This nonce was already used");
     try {
       const envelope = await this.#signed(await this.#read(endpoint, rawInput, context), nonce ?? randomNonce(), null);
       return { envelope, receiptId: await this.store.recordCall(this.#callRecord(envelope, context.transport, started)), settlement: null };
@@ -274,7 +292,7 @@ export class CanonService {
     try {
       // The payer could never open what the keepers get. So this is finished without a response, and ends as a refund.
       if (this.releaser && !held.standing?.decision && !["signed", "void"].includes(row.status) && !this.releaser.isBound(row, binding, context.retrievalNonce))
-        throw new CanonError("PAYMENT_HELD", `This payment was not made from these terms and your retrieval nonce, as they are now, so it gets no response. If it was taken, it is refunded. Send exactly the payment that you made. Authorization nonce ${row.authorizationNonce}`);
+        throw new KyroError("PAYMENT_HELD", `This payment was not made from these terms and your retrieval nonce, as they are now, so it gets no response. If it was taken, it is refunded. Send exactly the payment that you made. Authorization nonce ${row.authorizationNonce}`);
       if (held.standing?.decision) row = await this.#follow(row, held.standing, record);
       if (row.status === "claimed") row = await this.#prepare(row, read, context);
     } catch (error) {
@@ -284,16 +302,16 @@ export class CanonService {
     try {
       if (["prepared", "settling", "settled"].includes(row.status)) row = await gate.settle({ ...held, row });
       if (row.status === "settled") {
-        // Reading again happens only if the charge took very long, or was made while CANON could not answer.
+        // Reading again happens only if the charge took very long, or was made while Kyro could not answer.
         if (!this.#isFresh(row)) row = await this.#prepare(row, read, context);
         row = await this.#signPaid(row, record, context.retrievalNonce);
       }
       row = await this.#release(row, binding, context.retrievalNonce);
       return await this.#deliver(gate, row, request);
     } catch (error) {
-      if (error instanceof CanonError || error instanceof PaymentRequiredError) throw error;
+      if (error instanceof KyroError || error instanceof PaymentRequiredError) throw error;
       this.log.error({ err: error, payment: row.id }, "a paid call was interrupted");
-      throw new CanonError("PAYMENT_ERROR", "The response could not be completed", { cause: error });
+      throw new KyroError("PAYMENT_ERROR", "The response could not be completed", { cause: error });
     } finally {
       await held.release();
     }
@@ -307,7 +325,7 @@ export class CanonService {
     // A trial signature, never saved or sent, finds a signer or format problem while it is still free to fail.
     await this.#signed(payload, responseNonce, { transactionHash: row.requestHash, authorizationNonce: row.authorizationNonce });
     const prepared = await this.store.preparePayment(row.id, { payload: canonicalJson(payload), payloadHash: hashPayload(payload), responseNonce, readAt, clientNonce: context.nonce !== undefined });
-    if (!prepared) throw new CanonError("NONCE_REUSED", "This nonce was already used");
+    if (!prepared) throw new KyroError("NONCE_REUSED", "This nonce was already used");
     return prepared;
   }
 
@@ -357,7 +375,7 @@ export class CanonService {
     // Signed before there were keepers. It stays as it is, and is never signed again.
     if ((JSON.parse(row.envelope) as CanonicalEnvelope).schemaVersion !== SCHEMA_VERSION) return row;
     if (row.release && (await this.releaser.isPublic(JSON.parse(row.release) as Release))) return row;
-    if (!this.releaser.isBound(row, binding, secret)) throw new CanonError("INVALID_REQUEST", "Send exactly the payment that you made, with the terms that it was made for. Its response is on record");
+    if (!this.releaser.isBound(row, binding, secret)) throw new KyroError("INVALID_REQUEST", "Send exactly the payment that you made, with the terms that it was made for. Its response is on record");
     return this.store.recordRelease(row.id, JSON.stringify(await this.releaser.release(row, binding as PaymentBinding, secret as Hex)), row.release);
   }
 
@@ -365,13 +383,13 @@ export class CanonService {
   async #deliver(gate: PaymentGate, row: PaymentRow, request: PaidRequest): Promise<CallResult> {
     if (row.status === "void") throw await gate.voided(row, request);
     const where = `Payment ${row.id}, authorization nonce ${row.authorizationNonce}, transaction ${row.transactionHash}`;
-    if (row.status === "refund_due") throw new CanonError("REFUND_DUE", `No response was signed for this payment, and a refund is due. The operator sends refunds by hand. ${where}`);
-    if (row.paidUnits !== null) throw new CanonError("PAYMENT_HELD", `This payment sent ${row.paidUnits} units instead of the ${row.amountUnits} that were agreed, so nothing is delivered for it. Ask the operator. ${where}`);
-    if (row.status === "reversed") throw new CanonError("RESPONSE_EXPIRED", `This response was signed, but a chain reorganization undid its payment. ${where}`);
-    if (row.status === "refunded") throw new CanonError("REFUND_DUE", `This payment was refunded in ${row.refundTransactionHash}. ${where}`);
+    if (row.status === "refund_due") throw new KyroError("REFUND_DUE", `No response was signed for this payment, and a refund is due. The operator sends refunds by hand. ${where}`);
+    if (row.paidUnits !== null) throw new KyroError("PAYMENT_HELD", `This payment sent ${row.paidUnits} units instead of the ${row.amountUnits} that were agreed, so nothing is delivered for it. Ask the operator. ${where}`);
+    if (row.status === "reversed") throw new KyroError("RESPONSE_EXPIRED", `This response was signed, but a chain reorganization undid its payment. ${where}`);
+    if (row.status === "refunded") throw new KyroError("REFUND_DUE", `This payment was refunded in ${row.refundTransactionHash}. ${where}`);
     if (row.status !== "signed") throw new Error(`cannot deliver a payment that is ${row.status}`);
-    if (row.failureReason !== null) throw new CanonError("RESPONSE_EXPIRED", `A response was decided on, and its text was lost. Ask the operator. ${where}`);
-    if (!row.envelope || !row.transactionHash || (row.retainUntil ?? 0) < Date.now()) throw new CanonError("RESPONSE_EXPIRED", `This response was signed and has expired. ${where}`);
+    if (row.failureReason !== null) throw new KyroError("RESPONSE_EXPIRED", `A response was decided on, and its text was lost. Ask the operator. ${where}`);
+    if (!row.envelope || !row.transactionHash || (row.retainUntil ?? 0) < Date.now()) throw new KyroError("RESPONSE_EXPIRED", `This response was signed and has expired. ${where}`);
     const receipt = await this.store.findReceipt({ paymentId: row.id });
     if (!receipt) throw new Error("the signed response has no receipt");
     return {
@@ -439,38 +457,45 @@ export class CanonService {
     // Which of the two it has to be follows from whether it names a payment.
     const isPaid = !!(envelope as { attestation?: { paymentTransactionHash?: unknown } }).attestation?.paymentTransactionHash;
     const expectedSigner = wanted ?? (isPaid ? this.signer : this.#freeSigner).address;
-    const { release: _, ...signed } = envelope;
-    const isLegacy = envelope.schemaVersion === LEGACY_VERSION;
-    const signature: VerificationResult = await (isLegacy ? checkLegacyAttestation(envelope, expectedSigner) : isPaid ? checkAttestation(signed, expectedSigner) : verifyCanonicalEnvelope(envelope, expectedSigner));
+    const isLegacy = isLegacyVersion(envelope.schemaVersion);
+    const signature: VerificationResult = await (isLegacy ? checkLegacyAttestation(envelope, expectedSigner) : isPaid ? checkAttestation(envelope, expectedSigner) : verifyCanonicalEnvelope(envelope, expectedSigner));
     // The signature covers the hash, nonce and payment, so it identifies one receipt. Two receipts can share a payload.
-    const known = signature.checks.signature ? await this.store.findReceipt({ signature: (envelope as unknown as CanonicalEnvelope).attestation.signature }) : null;
+    // One of a former key is still on record. One that names another signer than its own is not what was sent.
+    const isIntact = signature.checks.signature && signature.recoveredSigner?.toLowerCase() === signature.claimedSigner?.toLowerCase();
+    const known = isIntact ? await this.store.findReceipt({ signature: (envelope as unknown as CanonicalEnvelope).attestation.signature }) : null;
     return {
-      signature: { ...signature, expectedSigner },
-      /** Whether it counts, by everything that a client can check. CANON's word for it is worth less than your own check. */
-      standing: await this.#standing(envelope, isLegacy, isPaid, signature.valid),
+      signature,
+      /** Whether it counts, by everything that a client can check. Kyro's word for it is worth less than your own check. */
+      standing: await this.#standing(envelope, isLegacy, isPaid, signature),
       receiptId: known?.call.id ?? null,
       paymentReceipt: known ? this.#payment(known) : null,
       checkpointProof: known ? await this.checkpoints.prove(known) : null,
     };
   }
 
-  async #standing(envelope: Record<string, unknown>, isLegacy: boolean, isPaid: boolean, isSigned: boolean): Promise<{ status: string; reason: string | null }> {
+  async #standing(envelope: Record<string, unknown>, isLegacy: boolean, isPaid: boolean, { valid, expired, staleNow, reason }: VerificationResult): Promise<{ status: string; reason: string | null; expired: boolean; stale: boolean }> {
+    // Two different things: `expired` is about the signed response, `stale` about how old the data in it is now.
+    const as = (status: string, why: string | null) => ({ status, reason: why, expired, stale: staleNow });
+    const until = () => (envelope as unknown as CanonicalEnvelope).attestation.expiresAt;
     if (isLegacy) {
       const archive = (await this.releaser?.rules().catch(() => null))?.at(-1)?.list.terms.archive as Hex | undefined;
       const text = archive ? await this.releaser!.options.keepers[0].archive(archive).catch(() => null) : null;
-      return archive && text ? verifyArchived(envelope, { text, hash: archive }) : { status: "not on record", reason: "It is in the first format, whose signature alone shows nothing, and there is no archive to compare it with" };
+      const found = archive && text ? await verifyArchived(envelope, { text, hash: archive }) : { status: "not on record", reason: "It is in a former format, whose signature alone shows nothing, and there is no archive to compare it with" };
+      return as(found.status, found.reason);
     }
-    if (!isPaid) return isSigned ? { status: "free", reason: "Nobody paid for it, as it says itself. If you paid, this is not the response to your payment" } : { status: "invalid", reason: "It is not signed as it should be" };
-    if (!this.releaser) return { status: "payment not verified", reason: "This installation has no keepers, so nothing shows the payment" };
+    if (!valid) return as("invalid", reason);
+    if (!isPaid) return expired ? as("expired", `Nobody paid for it, and it expired at ${until()}. Do not act on it`) : as("free", "Nobody paid for it, as it says itself. If you paid, this is not the response to your payment");
+    if (!this.releaser) return as("payment not verified", "This installation has no keepers, so nothing shows the payment");
     const checked = await this.releaser.verify(envelope);
-    return { status: checked.status, reason: "reason" in checked ? checked.reason : checked.expired ? "The payment is proven, and the data is too old to act on" : null };
+    if (checked.status !== "valid") return as(checked.status, checked.reason);
+    return checked.expired ? as("expired", `It is genuine and paid for, and it expired at ${until()}. Do not act on it`) : as("valid", null);
   }
 
   /** What anyone needs to check a paid response: every list of the operators with its signatures, and where the keepers are. */
   async operators() {
-    if (!this.releaser) throw new CanonError("NOT_FOUND", "This installation has no keepers");
+    if (!this.releaser) throw new KyroError("NOT_FOUND", "This installation has no keepers");
     const { keepers } = this.releaser.options;
-    return { keepers: this.config.env.KEEPER_URLS, lists: await keepers[0].lists().catch(() => keepers[1].lists()).catch((cause) => { throw new CanonError("UPSTREAM_UNAVAILABLE", "No keeper can be reached", { cause }); }) };
+    return { keepers: publicOnly(this.config.env.KEEPER_URLS), lists: await keepers[0].lists().catch(() => keepers[1].lists()).catch((cause) => { throw new KyroError("UPSTREAM_UNAVAILABLE", "No keeper can be reached", { cause }); }) };
   }
 
   #payment({ payment }: Receipt) {
@@ -481,16 +506,16 @@ export class CanonService {
       status: "paid" as const, final: payment.finalizedAt !== null, amount: amountFromUnits(BigInt(payment.amountUnits), 6), asset: payment.asset, payer: payment.payer, payTo: payment.payTo,
       /** Set if a reorganization moved the payment after signing: the envelope then names this transaction, which is gone. */
       signedTransactionHash: payment.signedTransactionHash,
-      /** The envelope's attestation, signed again for `transactionHash` once that was final. See verifyCorrection in @canon/core. */
+      /** The envelope's attestation, signed again for `transactionHash` once that was final. See verifyCorrection in @kyro/core. */
       correction: payment.correction ? (JSON.parse(payment.correction) as Attestation) : null,
-      transactionHash: payment.transactionHash, authorizationNonce: payment.authorizationNonce, blockNumber: payment.blockNumber, explorerUrl: `${this.config.chain.explorerUrl}/tx/${payment.transactionHash}`,
+      transactionHash: payment.transactionHash, authorizationNonce: payment.authorizationNonce, blockNumber: payment.blockNumber, explorerUrl: explorerLink(this.config.chain, `tx/${payment.transactionHash}`),
     };
   }
 
   receiptView(receipt: Receipt) {
     const { call, checkpoint } = receipt;
     return {
-      id: call.id, endpoint: call.endpoint, transport: call.transport, payloadHash: call.payloadHash, nonce: call.nonce, signer: call.signer, signature: call.signature,
+      id: call.id, endpoint: call.endpoint, sourceType: call.sourceType, transport: call.transport, payloadHash: call.payloadHash, nonce: call.nonce, signer: call.signer, signature: call.signature,
       issuedAt: new Date(call.issuedAt).toISOString(), expiresAt: new Date(call.expiresAt).toISOString(), isStale: call.isStale, latencyMs: call.latencyMs,
       payment: this.#payment(receipt),
       checkpoint: checkpoint?.status === "committed" ? { id: checkpoint.onchainId, root: checkpoint.root, transactionHash: checkpoint.transactionHash } : null,
@@ -499,7 +524,7 @@ export class CanonService {
 
   async receipt(id: string) {
     const receipt = await this.store.findReceipt({ id });
-    if (!receipt) throw new CanonError("NOT_FOUND", "No such receipt");
+    if (!receipt) throw new KyroError("NOT_FOUND", "No such receipt");
     return { ...this.receiptView(receipt), checkpointProof: await this.checkpoints.prove(receipt) };
   }
 
@@ -558,16 +583,16 @@ export class CanonService {
       read(env.STAKING_ADDRESS, () => client.readContract({ address: env.STAKING_ADDRESS as `0x${string}`, abi: stakingAbi, functionName: "tierThresholds" })),
     ]);
     return {
-      name: "KYRO", schemaVersion: SCHEMA_VERSION,
+      name: "Kyro", schemaVersion: SCHEMA_VERSION,
       signer: { address: this.signer.address, authorizedOnchain: authorized, free: this.#freeSigner.address },
-      signing: { canonicalization: "RFC 8785", hash: "keccak256", scheme: "EIP-712", domain: attestationDomain(chain.chainId), types: ATTESTATION_TYPES, primaryType: "CanonAttestation" },
-      chain: { id: chain.chainId, name: "Robinhood Chain", explorerUrl: chain.explorerUrl },
+      signing: { canonicalization: "RFC 8785", hash: "keccak256", scheme: "EIP-712", domain: attestationDomain(chain.chainId), types: ATTESTATION_TYPES, primaryType: SIGNING.type },
+      chain: { id: chain.chainId, name: chainName(chain.chainId), isMainnet: chain.chainId === ROBINHOOD_CHAIN_ID, explorerUrl: chain.explorerUrl },
       payments: {
         enforced: env.X402_ENFORCE, protocol: "x402 v2", scheme: "exact (EIP-3009)", network: `eip155:${chain.chainId}`,
         asset: { address: chain.usdg, symbol: "USDG", decimals: 6 }, payTo: env.X402_PAY_TO ?? null,
         confirmations: env.X402_CONFIRMATIONS,
-        keepers: env.KEEPER_URLS ?? null, operatorList: env.OPERATOR_LIST ?? null,
-        facilitator: !env.X402_ENFORCE ? null : (env.X402_FACILITATOR_URL ?? "self-hosted"),
+        keepers: publicOnly(env.KEEPER_URLS), operatorList: env.OPERATOR_LIST ?? null,
+        facilitator: !env.X402_ENFORCE ? null : env.X402_FACILITATOR_URL ? (publicOnly([env.X402_FACILITATOR_URL])?.[0] ?? "private") : "self-hosted",
       },
       endpoints: ENDPOINTS.map((e) => ({ method: e.method, path: e.path, tool: e.tool, price: amountFromUnits(config.prices[e.path], 6) })),
       tiers: TIER_NAMES.map((name, tier) => ({

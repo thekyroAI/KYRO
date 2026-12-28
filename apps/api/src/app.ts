@@ -1,4 +1,4 @@
-import { CanonError, ENDPOINT_PATHS, useEnvironmentProxy } from "@canon/core";
+import { KyroError, ENDPOINT_PATHS, useEnvironmentProxy } from "@kyro/core";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
@@ -14,7 +14,9 @@ import type { PaymentRow, Store } from "./db/store.js";
 import { llmsTxt, openApi } from "./docs.js";
 import type { ErrorBody } from "./errors.js";
 import { handleMcp, mcpDataRequest } from "./mcp.js";
-import { CanonService, type DataRequest, ENDPOINTS } from "./service.js";
+import { KyroService, type DataRequest, ENDPOINTS, withoutSecret } from "./service.js";
+import { isForwarded } from "./startup.js";
+import { SECRET_HEADER, visitorAddress, visitorProblem } from "./visitors.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -27,7 +29,6 @@ declare module "fastify" {
   }
 }
 
-const MAINTENANCE_INTERVAL_MS = 30_000;
 /** Requests a minute for a payment on record, after the limit that a payer shares with neighbours is used up. */
 const PAID_RETRIES = 10;
 /** Requests a minute that one caller, over its limit, may make with a payment on record before the proof is checked. */
@@ -53,20 +54,22 @@ function dataRequest(request: FastifyRequest): DataRequest | null {
   if (url === "/mcp") return mcpDataRequest(request.body);
   const endpoint = ENDPOINTS.find((e) => e.path === url);
   if (!endpoint) return null;
-  const about = { endpoint, input: endpoint.method === "GET" ? request.query : request.body, nonce: header(request, "x-canon-nonce"), retrievalNonce: header(request, "x-canon-retrieval-nonce") };
+  const about = { endpoint, input: endpoint.method === "GET" ? request.query : request.body, nonce: header(request, "x-kyro-nonce"), retrievalNonce: header(request, "x-kyro-retrieval-nonce") };
   const text = header(request, "payment-signature");
   if (text === undefined) return about;
   try {
-    return { ...about, payment: decodePaymentSignatureHeader(text) };
+    return { ...about, ...withoutSecret(decodePaymentSignatureHeader(text), about.retrievalNonce) };
   } catch {
     return { ...about, payment: null };
   }
 }
 
-export async function buildApp(config: Config, store: Store, logStream?: { write(line: string): void }): Promise<{ app: FastifyInstance; service: CanonService }> {
+export async function buildApp(config: Config, store: Store, logStream?: { write(line: string): void }): Promise<{ app: FastifyInstance; service: KyroService }> {
   const { env } = config;
   if (env.OUTBOUND_USE_ENV_PROXY) useEnvironmentProxy();
   const app = Fastify({
+    // Every route is under /api as well, so that an address works the same here and behind a website that has it there.
+    rewriteUrl: ({ url = "/" }) => (/^\/api(?=\/)/.test(url) ? url.slice(4) : url),
     // Trusts only our own proxies' X-Forwarded-For entries, so callers cannot choose the IP they are limited by.
     trustProxy: env.TRUST_PROXY_HOPS > 0 ? (_address: string, hop: number) => hop < env.TRUST_PROXY_HOPS : false,
     bodyLimit: 4_000_000,
@@ -74,13 +77,13 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
       level: env.LOG_LEVEL,
       ...(logStream && { stream: logStream }),
       redact: {
-        paths: ["authorization", "cookie", '["payment-signature"]', '["x-canon-signature"]', '["x-canon-retrieval-nonce"]'].map((k) => `req.headers${k.startsWith("[") ? k : `.${k}`}`),
+        paths: ["authorization", "cookie", '["payment-signature"]', '["x-kyro-signature"]', '["x-kyro-retrieval-nonce"]', `["${SECRET_HEADER}"]`].map((k) => `req.headers${k.startsWith("[") ? k : `.${k}`}`),
         censor: "[redacted]",
       },
       serializers: {
         // Viem errors quote the RPC URL, which often has an API key in its path.
         err(error: Error & { code?: string; shortMessage?: string }) {
-          const secrets = [env.RPC_URL, env.X402_FACILITATOR_TOKEN, env.FINNHUB_API_KEY, env.TWELVE_DATA_API_KEY].filter((s) => s !== undefined);
+          const secrets = [env.RPC_URL, env.RPC_URL_FALLBACK, env.RPC_URL_SECOND, env.DATABASE_URL, env.WITNESS_DATABASE_URL, env.X402_FACILITATOR_TOKEN, env.FINNHUB_API_KEY, env.TWELVE_DATA_API_KEY].filter((s) => s !== undefined);
           const scrub = (t: string) => secrets.reduce((out, secret) => out.replaceAll(secret, "[redacted]"), t);
           const causes: string[] = [];
           for (let e = error.cause; e instanceof Error && causes.length < 4; e = e.cause) causes.push(scrub(`${e.name}: ${(e as typeof error).shortMessage ?? e.message}`));
@@ -90,27 +93,49 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
     },
   });
 
+  // Before everything else, so that it holds for every route.
+  if (config.localOnly)
+    app.addHook("onRequest", async (request) => {
+      if (isForwarded(request.headers)) throw new KyroError("UNAUTHORIZED", "This API runs in development mode and answers its own machine only. A public API needs NODE_ENV=production");
+    });
+
   let signer: LocalAccount;
   if (env.ORACLE_PRIVATE_KEY) signer = privateKeyToAccount(env.ORACLE_PRIVATE_KEY);
+  // Without payments nothing is ever signed as paid, so there is one signer, and it is the one for free responses.
+  else if (env.FREE_SIGNER_PRIVATE_KEY && !env.X402_ENFORCE) signer = privateKeyToAccount(env.FREE_SIGNER_PRIVATE_KEY);
   else {
     signer = privateKeyToAccount(generatePrivateKey());
     app.log.warn({ signer: signer.address }, "ORACLE_PRIVATE_KEY is not set: signing with a temporary key that changes on restart");
   }
   if (!env.X402_ENFORCE) app.log.warn("X402_ENFORCE is false: data endpoints are free");
-  const service = new CanonService(config, store, signer, app.log);
+  const service = new KyroService(config, store, signer, app.log);
 
   await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } }, crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(cors, {
-    origin: config.corsOrigins,
-    methods: ["GET", "POST", "DELETE"],
-    exposedHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "X-Canon-Receipt", "Retry-After", "Mcp-Session-Id", "Mcp-Protocol-Version"],
+    // With "*" any website may call. Nothing here uses cookies, so a page can do no more than any other client.
+    origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
+    methods: ["GET", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Accept", "PAYMENT-SIGNATURE", "X-Kyro-Nonce", "X-Kyro-Retrieval-Nonce", "X-Kyro-Wallet", "X-Kyro-Timestamp", "X-Kyro-Signature", "Mcp-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID"],
+    maxAge: 600,
+    exposedHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE", "X-Kyro-Receipt", "Retry-After", "Mcp-Session-Id", "Mcp-Protocol-Version"],
   });
   // First limit: by IP and before any signature or chain work, at the highest tier's allowance.
   app.decorateRequest("access");
   app.decorateRequest("caller");
   app.decorateRequest("onlyRecorded", false);
   app.decorateRequest("collecting", null);
-  app.addHook("onRequest", async (request) => void (request.caller = callerOf(request.ip, env.SHARED_IPV6_RANGES)));
+  const warned = new Set<string>();
+  app.addHook("onRequest", async (request) => {
+    const seen = { ip: request.ip, headers: request.headers, peer: request.socket.remoteAddress };
+    const address = visitorAddress(env, seen);
+    request.caller = callerOf(address, env.SHARED_IPV6_RANGES);
+    // The host asks /health by itself, and not for a visitor.
+    const problem = request.url === "/health" ? null : visitorProblem(env, seen, address);
+    if (problem && !warned.has(problem)) {
+      warned.add(problem);
+      request.log.warn(problem);
+    }
+  });
   await app.register(rateLimit, { max: env.TIER_RATE_LIMITS[3], hook: "onRequest", ...PER_MINUTE, keyGenerator: (request) => request.caller.unit });
   const tierLimit = app.createRateLimit({
     ...PER_MINUTE,
@@ -153,7 +178,7 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
       if (result.isAllowed || !result.isExceeded) return;
       // Neighbours must not be able to keep a payer from a response that is already paid for.
       if (await isCollecting(request)) return void (request.onlyRecorded = true);
-      throw new CanonError("RATE_LIMITED", `Limit of ${result.max} requests per minute reached; retry in ${result.ttlInSeconds}s.${scope}${scope && ". A staked wallet has its own limit"}`);
+      throw new KyroError("RATE_LIMITED", `Limit of ${result.max} requests per minute reached; retry in ${result.ttlInSeconds}s.${scope}${scope && env.STAKING_ADDRESS ? ". A staked wallet has its own limit" : ""}`);
     },
   };
 
@@ -173,17 +198,17 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
       method: endpoint.method, url: endpoint.path, ...metered,
       handler: async (request, reply) => {
         const { input, payment, nonce, retrievalNonce } = dataRequest(request) as DataRequest;
-        if (payment === null) throw new CanonError("INVALID_REQUEST", "PAYMENT-SIGNATURE is not a valid x402 payment payload");
+        if (payment === null) throw new KyroError("INVALID_REQUEST", "PAYMENT-SIGNATURE is not a valid x402 payment payload");
         const { envelope, receiptId, settlement } = await service.call(endpoint, input, {
           access: request.access, caller: request.caller.unit, onlyRecorded: request.onlyRecorded, transport: "rest", payment, nonce, retrievalNonce,
         });
         if (settlement) reply.header("PAYMENT-RESPONSE", encodePaymentResponseHeader(settlement));
-        return reply.header("X-Canon-Receipt", receiptId).header("Cache-Control", "no-store").send(envelope);
+        return reply.header("X-Kyro-Receipt", receiptId).header("Cache-Control", "no-store").send(envelope);
       },
     });
   }
 
-  app.post("/v1/verify", metered, (request) => service.verify(request.body));
+  for (const url of ["/v1/verify", "/verify"]) app.post(url, metered, (request) => service.verify(request.body));
   app.get("/v1/oracle/info", metered, () => service.info());
   app.get("/v1/operators", metered, () => service.operators());
   app.get("/v1/stats", metered, () => service.stats());
@@ -201,7 +226,9 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
     const within = <T>(work: Promise<T>) => Promise.race([work, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000).unref())]);
     const [database, rpcStatus, payments] = await Promise.all([
       within(store.ping()).then(() => "ok", () => "unavailable"),
-      within(service.chain.assertChain().then(() => service.chain.client.getBlockNumber())).then((block) => ({ status: "ok", blockNumber: block.toString() }), () => ({ status: "unavailable", blockNumber: null })),
+      within(service.chain.assertChain().then(() => service.chain.client.getBlockNumber())).then((block) => ({ status: "ok", blockNumber: block.toString() }), () => ({ status: "unavailable", blockNumber: null }))
+        // Without addresses. With one of the two down, all still works, and somebody should know.
+        .then((state) => ({ ...state, ...(service.chain.failover && { providers: service.chain.failover.status() }) })),
       service.payments.enforced ? within(service.payments.ready().then(() => service.payments.decider.identity())).then(() => "ready", () => "unavailable") : "disabled",
     ]);
     // Documents can still be normalized and verified without the RPC, so only the database decides the status code.
@@ -215,7 +242,7 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
 
   let maintaining: Promise<void> | null = null;
   const maintain = () => (maintaining ??= service.maintain().catch((err) => app.log.error({ err }, "payment housekeeping failed")).finally(() => (maintaining = null)));
-  const maintenance = setInterval(maintain, MAINTENANCE_INTERVAL_MS);
+  const maintenance = setInterval(maintain, env.MAINTENANCE_INTERVAL_SECONDS * 1000);
   app.addHook("onReady", async () => service.payments.decider.start());
   app.addHook("onReady", async () => void maintain());
   app.addHook("onClose", async () => {

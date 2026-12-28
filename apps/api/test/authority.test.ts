@@ -1,5 +1,5 @@
 // The API's own checks of what operators signed, one rule at a time, on a history that is made up here.
-import { type Approval, type OperatorList, ZERO_HASH, contentHash, listText, rpcLevel } from "@canon/core";
+import { type Approval, type OperatorList, ZERO_HASH, contentHash, listText, rpcLevel } from "@kyro/core";
 import { type Hex, getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -20,7 +20,7 @@ class Book {
   lists = new Map<number, string>();
   pending: object[] = [];
   login = "alice";
-  constructor(readonly deployment = "canon") {}
+  constructor(readonly deployment = "kyro") {}
   get at() {
     const last = this.entries.at(-1);
     return { seq: last?.seq ?? 0, head: (last ? `0x${last.head}` : ZERO_HASH) as Hex };
@@ -59,7 +59,7 @@ class Book {
 describe("what the API makes of an approval", () => {
   let first: OperatorList;
   beforeAll(async () => {
-    first = await firstList("canon");
+    first = await firstList("kyro");
     delete first.terms.historyKey; // What the API signs has tests of its own.
   });
   const book = async () => {
@@ -114,7 +114,7 @@ describe("what the API makes of an approval", () => {
     ["a list whose hash in the history is another", (b) => b.list(next(), "list", undefined, {}, { data: `alice 0 ${h(1)}` }), /another list was signed/],
     ["a list that is not in its canonical form", async (b) => { const text = `${listText(next())} `; b.lists.set(2, text); await b.approve({ ...b.message("list", "2", { content: contentHash(text) }), listVersion: 1, listHash: pinOf(first).hash }); }, /canonical form/],
     ["a list under the number of another", async (b) => { b.lists.set(3, listText(next())); await b.approve({ ...b.message("list", "3", { content: pinOf(next()).hash }), listVersion: 1, listHash: pinOf(first).hash }); }, /another version/],
-    ["a list with an operator who did not wait", async (b) => { await b.list(next({ operators: [...first.operators, await enrol("canon", "dave")] })); }, /has to wait 24 hours/],
+    ["a list with an operator who did not wait", async (b) => { await b.list(next({ operators: [...first.operators, await enrol("kyro", "dave")] })); }, /has to wait 24 hours/],
     ["a revocation by the one who is revoked", async (b) => { await b.list(next({ operators: first.operators.slice(0, 2), revoked: [gone("carol", b.at.seq, b.at.head)] }), "list", ["alice", "carol"], { listVersion: 1, listHash: pinOf(first).hash }); }, /two others/],
     ["a revocation from an entry that there is not", async (b) => { await b.list(next({ operators: first.operators.slice(0, 2), revoked: [gone("carol", 3, h(1))] }), "list", undefined, { listVersion: 1, listHash: pinOf(first).hash }); }, /last trusted entry/],
     ["a revocation from an entry of the future", async (b) => { await b.list(next({ operators: first.operators.slice(0, 2), revoked: [gone("carol", 99, h(1))] }), "list", undefined, { listVersion: 1, listHash: pinOf(first).hash }); }, /last trusted entry/],
@@ -258,8 +258,8 @@ describe("what the API makes of an approval", () => {
 
 describe("what the approved list says about an API", () => {
   const base = { NODE_ENV: "test", ORACLE_PRIVATE_KEY: key(2), RPC_URL: "https://one.test", RPC_URL_SECOND: "https://two.test", X402_PAY_TO: accounts.deployer.address };
-  const list = (rpc: Partial<OperatorList["rpc"]> = {}, terms: Partial<OperatorList["terms"]> = {}) => firstList("canon").then((l) => ({ ...l, rpc: { ...l.rpc, ...rpc }, terms: { ...l.terms, ...terms } }));
-  const production = { ...base, NODE_ENV: "production", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a" };
+  const list = (rpc: Partial<OperatorList["rpc"]> = {}, terms: Partial<OperatorList["terms"]> = {}) => firstList("kyro").then((l) => ({ ...l, rpc: { ...l.rpc, ...rpc }, terms: { ...l.terms, ...terms } }));
+  const production = { ...base, NODE_ENV: "production", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a?sslmode=verify-full" };
 
   it("charges nobody in production while nobody has shown that its providers are independent", async () => {
     const trust = async (env: Record<string, string>, rpc: Partial<OperatorList["rpc"]>) => {

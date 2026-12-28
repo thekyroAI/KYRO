@@ -1,5 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import type { DocumentOptions, ParseDocument, ParsedDocument } from "./document.js";
 import type { WorkerReply } from "./worker.js";
 
@@ -48,7 +48,7 @@ export function createParser(limits: ParserLimits = DEFAULT_PARSER_LIMITS): { pa
       }, limits.queueTimeoutMs);
       waiting.push(admit);
     });
-    if (!admitted) throw new CanonError("OVERLOADED", "Too many documents are being parsed; retry shortly");
+    if (!admitted) throw new KyroError("OVERLOADED", "Too many documents are being parsed; retry shortly");
   }
   const done = () => {
     const next = waiting.shift();
@@ -78,7 +78,7 @@ export function createParser(limits: ParserLimits = DEFAULT_PARSER_LIMITS): { pa
         worker.once("message", answered).once("error", failed).once("exit", failed);
         worker.postMessage({ text, options });
       });
-      if ("error" in reply) throw new CanonError(reply.error.code, reply.error.message);
+      if ("error" in reply) throw new KyroError(reply.error.code, reply.error.message);
       return JSON.parse(reply.json) as ParsedDocument;
     } finally {
       done();

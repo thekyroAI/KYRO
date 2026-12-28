@@ -1,5 +1,5 @@
-import { localSigner, remoteSigner } from "@canon/api/witness";
-import { createChain, keeperClient, useEnvironmentProxy } from "@canon/core";
+import { localSigner, remoteSigner } from "@kyro/api/witness";
+import { createChain, keeperClient, useEnvironmentProxy } from "@kyro/core";
 import { privateKeyToAccount } from "viem/accounts";
 import { Checker, type Log } from "./checker.js";
 import { loadSettings } from "./config.js";

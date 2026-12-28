@@ -1,8 +1,9 @@
 "use client";
-import { ExplorerLink } from "./explorer-link";
+import { ChainLink } from "./explorer-link";
 import Link from "next/link";
 import { useState } from "react";
-import { ApiError, ENDPOINT_LABEL, type Receipt, ago, getJson, short, useApi } from "@/lib/api";
+import { ApiError, ENDPOINT_LABEL, type Info, type Receipt, ago, getJson, short, useApi } from "@/lib/api";
+import { FREE, NETWORK } from "@/lib/network";
 import { Code } from "./code";
 
 type Page = { receipts: Receipt[]; nextCursor: string | null };
@@ -20,6 +21,8 @@ export function Receipts({ full = false }: { full?: boolean }) {
   const query = new URLSearchParams({ limit: full ? "25" : "6", ...(endpoint && { endpoint }), ...(paid && { paid }) });
   const { data, error } = useApi<Page>(`/v1/receipts?${query}`, 10_000);
   const detail = useApi<Receipt & { checkpointProof: { status: string } }>(selected && `/v1/receipts/${selected}`);
+
+  const { data: info } = useApi<Info>("/v1/oracle/info");
 
   // The live first page and older pages can overlap once new receipts arrive.
   const rows = [...new Map([...(data?.receipts ?? []), ...(older?.receipts ?? [])].map((r) => [r.id, r])).values()];
@@ -45,29 +48,31 @@ export function Receipts({ full = false }: { full?: boolean }) {
           <label className="field"><span>Type</span>
             <select value={endpoint} onChange={filter(setEndpoint)}><option value="">All types</option>{Object.entries(ENDPOINT_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           </label>
-          <label className="field"><span>Payment</span>
+          {!FREE && <label className="field"><span>Payment</span>
             <select value={paid} onChange={filter(setPaid)}><option value="">Any</option><option value="true">Paid</option><option value="false">Not paid</option></select>
-          </label>
+          </label>}
         </div>
       )}
       {(error || moreError) && <p className="notice bad" role="status">{error?.message ?? moreError}</p>}
       <div className="card scroll" role="region" aria-label="Receipts" tabIndex={0}>
         <table>
-          <thead><tr><th>Type</th><th>Payload hash</th><th>Source data</th><th>Payment</th><th>Checkpoint</th><th className="num">Issued</th>{full && <th><span className="muted">Details</span></th>}</tr></thead>
+          <thead><tr><th>Endpoint</th><th>Source type</th><th className="num">Latency</th><th>Payload hash</th><th>Signer</th>{!FREE && <><th>Payment</th><th>Checkpoint</th></>}<th className="num">Issued</th>{full && <th><span className="muted">Details</span></th>}</tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td>{ENDPOINT_LABEL[r.endpoint] ?? r.endpoint}</td>
+                <td title={ENDPOINT_LABEL[r.endpoint]}><span className="mono">{r.endpoint}</span></td>
+                <td>{r.sourceType ?? <span className="muted" title="Recorded before source types were">Not recorded</span>} <Freshness stale={r.isStale} /></td>
+                <td className="num">{r.latencyMs.toLocaleString("en-US")} ms</td>
                 <td className="mono" title={r.payloadHash}>{short(r.payloadHash, 8, 6)}</td>
-                <td><Freshness stale={r.isStale} /></td>
-                <td>{r.payment.status === "paid" ? <ExplorerLink href={r.payment.explorerUrl} title={r.payment.transactionHash}>{r.payment.amount.decimal} USDG</ExplorerLink> : <span className="muted">{r.payment.status === "reversed" ? "Undone by the chain" : "Not paid"}</span>}</td>
-                <td>{r.checkpoint ? `#${r.checkpoint.id}` : <span className="muted">{r.payment.status === "reversed" || (r.payment.status === "paid" && r.payment.signedTransactionHash && !r.payment.correction) ? "Not anchored" : "Waiting"}</span>}</td>
+                <td><ChainLink kind="address" value={r.signer} chain={info?.chain}><span className="mono">{short(r.signer, 4, 4)}</span></ChainLink></td>
+                {!FREE && <><td>{r.payment.status === "paid" ? <ChainLink kind="tx" value={r.payment.transactionHash} chain={info?.chain}>{r.payment.amount.decimal} {NETWORK.test ? "test USDG" : "USDG"}</ChainLink> : <span className="muted">{r.payment.status === "reversed" ? "Undone by the chain" : "Not paid"}</span>}</td>
+                <td>{r.checkpoint ? `#${r.checkpoint.id}` : <span className="muted">{r.payment.status === "reversed" || (r.payment.status === "paid" && r.payment.signedTransactionHash && !r.payment.correction) ? "Not anchored" : "Waiting"}</span>}</td></>}
                 <td className="num" title={r.issuedAt}>{ago(r.issuedAt)}</td>
                 {full && <td><button type="button" className="button small" aria-expanded={selected === r.id} onClick={() => setSelected(selected === r.id ? null : r.id)}>{selected === r.id ? "Hide" : "View"}</button></td>}
               </tr>
             ))}
             {rows.length === 0 && (
-              <tr><td className="center" colSpan={full ? 7 : 6}>{!data ? (error ? "Receipts could not be loaded." : "Loading receipts…") : endpoint || paid ? "No receipts match these filters." : <>No calls recorded yet. <Link className="link" href="/sandbox">Make the first one</Link>.</>}</td></tr>
+              <tr><td className="center" colSpan={(full ? 9 : 8) - (FREE ? 2 : 0)}>{!data ? (error ? "Receipts could not be loaded." : "Loading receipts…") : endpoint || paid ? "No receipts match these filters." : <>No calls recorded yet. <Link className="link" href="/sandbox">Make the first one</Link>.</>}</td></tr>
             )}
           </tbody>
         </table>
@@ -76,7 +81,7 @@ export function Receipts({ full = false }: { full?: boolean }) {
       {selected && (
         <div className="stack" aria-live="polite">
           <h2 className="minor">Receipt {selected}</h2>
-          {detail.data?.id === selected ? <Code json text={JSON.stringify(detail.data, null, 2)} label="receipt" /> : <p className="muted">{detail.error?.message ?? "Loading…"}</p>}
+          {detail.data?.id === selected ? <Code light lang="json" text={JSON.stringify(detail.data, null, 2)} label="receipt" /> : <p className="muted">{detail.error?.message ?? "Loading…"}</p>}
         </div>
       )}
     </div>

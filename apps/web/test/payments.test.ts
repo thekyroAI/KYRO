@@ -97,8 +97,8 @@ it("holds a payment on the page, and says that it is only there, if the browser 
 });
 
 it("is not confused by damaged or foreign entries", () => {
-  disk.setItem("canon:payment:x", "{");
-  disk.setItem("canon:payment:y", "null");
+  disk.setItem("kyro:payment:x", "{");
+  disk.setItem("kyro:payment:y", "null");
   disk.setItem("theme", "dark");
   payments.keep(saved());
   expect(reloaded()).toHaveLength(1);
@@ -118,4 +118,50 @@ it("offers another payment for the same call only if that cannot be a second cha
   // A 402 from an API that does not say what it found is no proof.
   expect([after("PAYMENT_REQUIRED", null), after("PAYMENT_REQUIRED", "not_submitted"), after("RESPONSE_EXPIRED", "charged_final"), after("REFUND_DUE", "charged_final")]).toEqual([false, true, true, true]);
   expect(reloaded()).toHaveLength(1);
+});
+
+it("shows at once that a source failed before the payment was used, and keeps the payment", async () => {
+  for (const [status, code] of [[501, "SOURCE_NOT_CONFIGURED"], [502, "UPSTREAM_INVALID"], [503, "UPSTREAM_UNAVAILABLE"], [409, "PAYMENT_HELD"]] as const) {
+    disk.clear();
+    answer(status, { error: { code, message: "m" }, payment: { status: "not_submitted" } });
+    await expect(ask(saved())).rejects.toMatchObject({ code });
+    expect([code, vi.mocked(fetch).mock.calls.length, reloaded().length]).toEqual([code, 1, 1]);
+  }
+  // Once it may have been charged, the response is worth asking for again.
+  answer(503, { error: { code: "UPSTREAM_UNAVAILABLE", message: "m" }, payment: { status: "may_be_charged" } });
+  await expect(ask(saved())).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("stops waiting when it is told to, does not ask again, and keeps the payment", async () => {
+  vi.stubGlobal("fetch", vi.fn((_: string, init: RequestInit) => new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)))));
+  const stop = new AbortController();
+  const one = saved();
+  const asked = collect(one, () => callOracle(one.call.path, { signal: stop.signal }, one.payment), payments, 0);
+  stop.abort();
+  await expect(asked).rejects.toMatchObject({ code: "CANCELLED" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(reloaded()).toHaveLength(1);
+});
+
+it("gives up on an API that does not answer at all", async () => {
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort(new DOMException("late", "TimeoutError")));
+  vi.stubGlobal("fetch", vi.fn(async (_: string, init: RequestInit) => init.signal?.throwIfAborted()));
+  await expect(callOracle("/v1/quote?symbol=A")).rejects.toMatchObject({ code: "TIMEOUT", message: expect.stringContaining("30 seconds") });
+  vi.restoreAllMocks();
+});
+
+it("takes over payments that were saved under the old name, and loses none", () => {
+  const one = saved(5);
+  disk.setItem(`canon:payment:${one.payment.retrievalNonce}`, JSON.stringify(one));
+  disk.setItem("canon:payment:damaged", "{");
+  payments.adopt();
+  expect(reloaded()).toEqual([one]);
+  expect([disk.getItem(`canon:payment:${one.payment.retrievalNonce}`), disk.getItem("canon:payment:damaged")]).toEqual([null, "{"]);
+  // If the new entry cannot be written, the old one stays.
+  disk = { ...memory(), setItem: () => { throw new Error("full"); } } as Storage;
+  const old = { [`canon:payment:${one.payment.retrievalNonce}`]: JSON.stringify(one) };
+  const full = { length: 1, key: () => Object.keys(old)[0], getItem: (k: string) => old[k] ?? null, setItem: () => { throw new Error("full"); }, removeItem: (k: string) => void delete old[k], clear: () => {} } as unknown as Storage;
+  new UnresolvedPayments(() => full).adopt();
+  expect(Object.keys(old)).toHaveLength(1);
 });

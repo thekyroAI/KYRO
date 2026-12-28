@@ -131,7 +131,7 @@ export async function populate(sql: Sql) {
   return api;
 }
 
-/** Every value that an upgrade has to leave as it is, read without any code of CANON's. */
+/** Every value that an upgrade has to leave as it is, read without any code of Kyro's. */
 export async function everything(sql: Sql, upTo: string | null = null) {
   const [state] = await sql("SELECT deployment, require_standby, min_valid_before FROM canon_witness.state");
   const history = await sql("SELECT seq, head, kind, key, data, actor, at::text FROM canon_witness.history WHERE seq <= coalesce($1, seq) ORDER BY seq", [upTo]);

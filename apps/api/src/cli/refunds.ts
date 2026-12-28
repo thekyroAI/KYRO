@@ -9,9 +9,9 @@
  *   refunds sign <payment id> <signature>   check and save the multisig's signature, and print what to submit
  *   refunds sent <payment id> <transaction hash>   note where it was submitted. This proves nothing
  *   refunds check [payment id]       see what the finalized chain says about one refund, or all open ones
- *   refunds reconcile <pay-to address> <first block>   list transfers to CANON that no payment on record explains
+ *   refunds reconcile <pay-to address> <first block>   list transfers to Kyro that no payment on record explains
  */
-import { amountFromUnits, createChain, useEnvironmentProxy } from "@canon/core";
+import { amountFromUnits, createChain, useEnvironmentProxy } from "@kyro/core";
 import pg from "pg";
 import { type Hex, getAddress, isAddress, isHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";

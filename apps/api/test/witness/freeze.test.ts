@@ -1,7 +1,7 @@
 // Version 4 of the witness: who can stop, go on, put records back and give up a response, and what no single login can do.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { OperatorList } from "@canon/core";
+import type { OperatorList } from "@kyro/core";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { openStore } from "../../src/db/store.js";

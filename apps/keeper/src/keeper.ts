@@ -1,4 +1,4 @@
-import { type Agreed, type Bundle, type Checkpoint, type Freeze, Journal, type JournalEntry, type KeeperAnswer, type KeeperClient, type KeeperState, type PublishedList, type Reader, type Recorded, type RefundRecord, type RegisterEntry, type Release, type Statement, type Unreadable, ZERO_HASH, canonicalJson, contentHash, findPayment, isTimely, journalSigner, journalTypedData, listText, paymentId, readRegister, receiptFor, registerAbi } from "@canon/core";
+import { type Agreed, type Bundle, type Checkpoint, type Freeze, Journal, type JournalEntry, type KeeperAnswer, type KeeperClient, type KeeperState, type PublishedList, type Reader, type Recorded, type RefundRecord, type RegisterEntry, type Release, type Statement, type Unreadable, ZERO_HASH, canonicalJson, contentHash, findPayment, isTimely, journalSigner, journalTypedData, listText, paymentId, readRegister, receiptFor, registerAbi } from "@kyro/core";
 import pg from "pg";
 import type { Address, Hex } from "viem";
 
@@ -63,7 +63,7 @@ export class Keeper {
   readonly #paid = new Set<string>();
 
   constructor(readonly options: KeeperOptions) {
-    this.#pool = new pg.Pool({ connectionString: options.databaseUrl, max: 4, connectionTimeoutMillis: 5_000, query_timeout: 10_000, statement_timeout: 8_000, application_name: `canon keeper ${options.number}` });
+    this.#pool = new pg.Pool({ connectionString: options.databaseUrl, max: 4, connectionTimeoutMillis: 5_000, query_timeout: 10_000, statement_timeout: 8_000, application_name: `kyro keeper ${options.number}` });
     this.#pool.on("error", () => {});
     this.#journal = this.#newJournal();
   }

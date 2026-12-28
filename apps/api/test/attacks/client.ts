@@ -1,4 +1,4 @@
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import type { LocalAccount } from "viem";
 import { ACCESS_TYPES } from "../../src/access.js";
@@ -22,7 +22,7 @@ export function present(payload: any, retrievalNonce: string = randomNonce()): P
   const { from, nonce } = payload.payload.authorization;
   return {
     payload, key: `eip155:4663:${USDG}:${from}:${nonce}`.toLowerCase(),
-    headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-canon-retrieval-nonce": retrievalNonce },
+    headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-kyro-retrieval-nonce": retrievalNonce },
   };
 }
 
@@ -50,17 +50,17 @@ export async function send(api: Base, headers: Record<string, string> = {}, path
 
 export const vaultBalance = (chain: Chain) => chain.read("MockUSDG", "MockUSDG", USDG, "balanceOf", [chain.vault]) as Promise<bigint>;
 
-/** Submits a payment's authorization without CANON, as anyone who has seen it can, a facilitator above all. */
+/** Submits a payment's authorization without Kyro, as anyone who has seen it can, a facilitator above all. */
 export function submitDirectly(chain: Chain, { payload }: Payment) {
   const { authorization: a, signature } = payload.payload;
   return chain.send("MockUSDG", "MockUSDG", USDG, "transferWithAuthorization", [a.from, a.to, BigInt(a.value), BigInt(a.validAfter), BigInt(a.validBefore), a.nonce, signature]);
 }
 
 /** The headers that prove control of a staked wallet. */
-export async function accessHeaders(account: LocalAccount, audience = "http://canon.test", at = Math.floor(Date.now() / 1000)): Promise<Record<string, string>> {
+export async function accessHeaders(account: LocalAccount, audience = "http://kyro.test", at = Math.floor(Date.now() / 1000)): Promise<Record<string, string>> {
   const message = { wallet: account.address, audience, timestamp: BigInt(at) };
-  const signature = await account.signTypedData({ domain: { name: "CANON Access", version: "1", chainId: 4663 }, types: ACCESS_TYPES, primaryType: "AccessRequest", message });
-  return { "x-canon-wallet": account.address, "x-canon-timestamp": String(at), "x-canon-signature": signature };
+  const signature = await account.signTypedData({ domain: { name: "KYRO Access", version: "1", chainId: 4663 }, types: ACCESS_TYPES, primaryType: "AccessRequest", message });
+  return { "x-kyro-wallet": account.address, "x-kyro-timestamp": String(at), "x-kyro-signature": signature };
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

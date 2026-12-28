@@ -1,5 +1,5 @@
 import { type Address, type Hex, concat, encodeAbiParameters, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiParameters, slice } from "viem";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import { type ChainContext, rpc } from "./config.js";
 import { authorizedTransfers, matchPayment } from "./payment.js";
 
@@ -17,9 +17,6 @@ const abi = parseAbi([
 
 /** Where USDG keeps the address of its implementation, and that of a second contract, which holds the rules for authorizations. */
 const CODE_SLOTS = ["0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc", "0x2fd2aaa45bbe436fda05d4bfa9527cf171065653c03726b9b3188b6240718865"] as const;
-/** The code of both whose rules CANON relies on, read on 2026-12-24. */
-export const REVIEWED_USDG_CODE: Hex = keccak256(concat(["0x3a551ac5c744af57e68a1d1431ac403c0f516ffd7d224a75746aee11fc4f3baf", "0x2512bf74f82939b5f4ac8f48057e4903fc53c894c7415228c3f4d5c8685a9f06"]));
-
 /** One hash over all the code that USDG runs for a payment. */
 export async function usdgCode(client: ChainContext["client"], usdg: Address): Promise<Hex> {
   const hashes = await Promise.all(CODE_SLOTS.map(async (slot) => {
@@ -32,7 +29,7 @@ export async function usdgCode(client: ChainContext["client"], usdg: Address): P
 
 /** One for each payment, for ever: whatever is forgotten or done twice, USDG makes at most one transfer with it. */
 export const refundNonce = (deployment: string, paymentKey: string): Hex =>
-  keccak256(encodeAbiParameters(parseAbiParameters("string, string, string"), ["CANON refund/1", deployment, paymentKey]));
+  keccak256(encodeAbiParameters(parseAbiParameters("string, string, string"), ["KYRO refund/1", deployment, paymentKey]));
 
 /** One authorization, and the transfer that it should have made. */
 export interface Claim {
@@ -46,7 +43,7 @@ export interface Claim {
   /** Its event cannot be older than this, in seconds. */
   since: number;
 }
-/** A payment to CANON was agreed at most 900 seconds before it expired, and can have been made 3.5 hours before that. */
+/** A payment to Kyro was agreed at most 900 seconds before it expired, and can have been made 3.5 hours before that. */
 const LOOKBACK_SECONDS = 900 + 12_600;
 
 /** What a payment's key and the terms on record at the witness say about it, or null if they do not fit together. */
@@ -72,7 +69,7 @@ export type Verdict =
    * `at` is the time of the last finalized block, in seconds.
    */
   | { is: "never"; reason: "expired" | "cancelled" | "elsewhere"; at: number; place: Omit<Place, "transactionHash" | "logIndex"> & Partial<Place> }
-  /** A finalized block has another amount, or another vault of CANON's. So it was not paid as agreed, and money came in. */
+  /** A finalized block has another amount, or another vault of Kyro's. So it was not paid as agreed, and money came in. */
   | { is: "other"; payTo: Address; units: string; place: Place }
   /** Nothing final can be said yet. */
   | { is: "waiting"; why: string }
@@ -95,7 +92,7 @@ async function firstBlockAt({ client }: ChainContext, time: bigint, last: bigint
   return low;
 }
 const disagree = (why: string): never => {
-  throw new CanonError("UPSTREAM_INVALID", why);
+  throw new KyroError("UPSTREAM_INVALID", why);
 };
 
 /** What one provider says, as of block `last`. Throws if it contradicts itself. */
@@ -153,11 +150,11 @@ async function agreed<T>(chains: ChainContext[], ask: (chain: ChainContext) => P
 export interface Options {
   /** Counts for a payment that is not final yet. */
   confirmations?: number;
-  /** What USDG's code has to be, because other code could have other rules. */
-  code?: Hex | undefined;
+  /** What USDG's code has to be, because other code could have other rules. Without it, as on a chain where nobody has reviewed it, nothing is decided. */
+  code?: Hex | null | undefined;
   /** A transaction to look at first. It proves nothing. */
   hint?: Hex | undefined;
-  /** Money that came in here is CANON's as well, whatever was claimed. */
+  /** Money that came in here is Kyro's as well, whatever was claimed. */
   vaults?: readonly string[];
   /** How many times 9,000 blocks to search. */
   windows?: number;
@@ -173,6 +170,7 @@ export interface Options {
 export async function judge(chains: ChainContext[], claim: Claim, options: Options = {}): Promise<Verdict> {
   const { confirmations = 1, code } = options;
   if (chains.length < 2) throw new Error("it takes two providers to say what the chain has");
+  if (!code) return { is: "unclear", why: "nobody has reviewed the code of USDG on this chain" };
   try {
     const heights = await Promise.all(chains.map(async ({ client, config }) => {
       // Asked every time: an address can come to serve something else.
@@ -188,7 +186,7 @@ export async function judge(chains: ChainContext[], claim: Claim, options: Optio
       return { hash, timestamp };
     });
     const [finalBlock] = await Promise.all([block(final), block(last)]);
-    if (code && (await agreed(chains, ({ client }) => usdgCode(client, getAddress(claim.asset)))) !== code) return { is: "unclear", why: "the code of USDG changed, and its rules have not been reviewed again" };
+    if ((await agreed(chains, ({ client }) => usdgCode(client, getAddress(claim.asset)))) !== code) return { is: "unclear", why: "the code of USDG changed, and its rules have not been reviewed again" };
     const found = await agreed(chains, (chain) => look(chain, claim, last, options));
     if (found.is === "unused") {
       if (claim.validBefore === null || finalBlock.timestamp < BigInt(claim.validBefore)) return { is: "waiting", why: "it was not used, and no finalized block is past its expiry" };
@@ -200,6 +198,6 @@ export async function judge(chains: ChainContext[], claim: Claim, options: Optio
     if (!isFinal) return { is: "waiting", why: "it was cancelled or used for something else, and that is not final" };
     return found.is === "other" ? { is: "other", payTo: found.payTo as Address, units: found.units as string, place } : { is: "never", reason: found.is, at: Number(finalBlock.timestamp), place };
   } catch (error) {
-    return { is: "unclear", why: error instanceof CanonError ? error.message : "a provider gave an answer that cannot be read" };
+    return { is: "unclear", why: error instanceof KyroError ? error.message : "a provider gave an answer that cannot be read" };
   }
 }

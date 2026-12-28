@@ -1,4 +1,4 @@
-import { useEnvironmentProxy } from "@canon/core";
+import { useEnvironmentProxy } from "@kyro/core";
 import { loadSettings } from "./config.js";
 import type { Log } from "./keeper.js";
 import { startKeeper } from "./service.js";

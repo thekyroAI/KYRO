@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { type PaymentTerms, createCanonPayment, v4PoolId } from "@canon/core";
+import { type PaymentTerms, createKyroPayment, v4PoolId } from "@kyro/core";
 import { type Abi, type Address, type Hex, type LocalAccount, createTestClient, createWalletClient, getAddress, http, publicActions, keccak256, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import pg from "pg";
@@ -37,7 +37,7 @@ async function freePort(): Promise<number> {
 }
 
 /**
- * Starts a local chain with Robinhood Chain's id, where a block is final once two more follow it, and deploys CANON's contracts to it. It has a mock USDG at the
+ * Starts a local chain with Robinhood Chain's id, where a block is final once two more follow it, and deploys Kyro's contracts to it. It has a mock USDG at the
  * real address, or with forkUrl, a private copy of the real chain with the real USDG. With keepStates, only so many old states stay on the disk. Blocks,
  * receipts and events all stay.
  */
@@ -80,10 +80,10 @@ export async function startChain(forkUrl?: string, keepStates?: number) {
     await test.setCode({ address: USDG, bytecode: artifact("MockUSDG").deployedBytecode.object });
     await send("MockUSDG", "MockUSDG", USDG, "mint", [accounts.payer.address, 1_000_000_000n]);
   }
-  const vault = await deploy("CanonFeeVault", "CanonFeeVault", [accounts.deployer.address, USDG, [{ recipient: accounts.stranger.address, bps: 10_000 }]]);
-  const registry = await deploy("CanonRegistry", "CanonRegistry", [accounts.deployer.address, accounts.oracle.address]);
+  const vault = await deploy("KyroFeeVault", "KyroFeeVault", [accounts.deployer.address, USDG, [{ recipient: accounts.stranger.address, bps: 10_000 }]]);
+  const registry = await deploy("KyroRegistry", "KyroRegistry", [accounts.deployer.address, accounts.oracle.address]);
   const stakeToken = await deploy("Fixtures", "MockToken", ["STAKE", 18]);
-  const staking = await deploy("CanonStaking", "CanonStaking", [accounts.deployer.address, stakeToken, [100n, 1000n, 10_000n]]);
+  const staking = await deploy("KyroStaking", "KyroStaking", [accounts.deployer.address, stakeToken, [100n, 1000n, 10_000n]]);
   return {
     rpcUrl, test, deploy, send, read, vault, registry, staking, stakeToken,
     stop: () => {
@@ -104,50 +104,60 @@ export async function deployMarket(chain: Chain) {
   await chain.send("Fixtures", "MockToken", paused, "setOraclePaused", [true]);
   const pausedFeed = await chain.deploy("Fixtures", "MockFeed", ["PAUSED / USD", 1n, now]);
   const venues = await chain.deploy("Fixtures", "MockVenues", []);
+  /** A pool of its own for each exchange, which names its tokens and its factory as real ones do. */
+  const poolOf = async (factory: Address, contract: string, args: unknown[], tokens: [Address, Address], held?: [bigint, bigint]) => {
+    const pool = await chain.deploy("Fixtures", contract, args);
+    await chain.send("Fixtures", contract, pool, "identify", [...tokens, factory]);
+    if (held) {
+      await chain.send("Fixtures", "MockToken", stock, "mint", [pool, held[0]]);
+      await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [pool, held[1]]);
+    }
+    return pool;
+  };
   const feed = await chain.deploy("Fixtures", "MockFeed", ["AAPL / USD", 25_012_345_678n, now - 10n]);
-  const staleFeed = await chain.deploy("Fixtures", "MockFeed", ["RHOLD / USD", 1n, now - 200_000n]);
+  const staleFeed = await chain.deploy("Fixtures", "MockFeed", ["RHOLD / USD", 4_200_000_000n, now - 200_000n]);
   // USDG sorts either side of the stock token depending on its address, so work out reserves by order.
   const stockIs0 = stock.toLowerCase() < USDG.toLowerCase();
-  const pair = await chain.deploy("Fixtures", "MockV2Pair", stockIs0 ? [2n * 10n ** 18n, 500_000_000n] : [500_000_000n, 2n * 10n ** 18n]);
-  await chain.send("Fixtures", "MockVenues", venues, "setPair", [stock, USDG, pair]);
+  const sorted: [Address, Address] = stockIs0 ? [stock, USDG] : [USDG, stock];
+  const pair = (factory: Address) => poolOf(factory, "MockV2Pair", stockIs0 ? [2n * 10n ** 18n, 500_000_000n] : [500_000_000n, 2n * 10n ** 18n], sorted);
+  await chain.send("Fixtures", "MockVenues", venues, "setPair", [stock, USDG, await pair(venues)]);
   // sqrt(256e-12) = 1.6e-5, so one 18-decimal token is worth 256 units of a 6-decimal one.
   const sqrt = stockIs0 ? (Q96 * 16n) / 1_000_000n : (Q96 * 1_000_000n) / 16n;
-  const pool = await chain.deploy("Fixtures", "MockV3Pool", [sqrt, 999n, 3000]);
-  await chain.send("Fixtures", "MockToken", stock, "mint", [pool, 10n ** 18n]);
-  await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [pool, 700_000_000n]);
+  const pool = await poolOf(venues, "MockV3Pool", [sqrt, 999n, 3000], sorted, [10n ** 18n, 700_000_000n]);
   await chain.send("Fixtures", "MockVenues", venues, "setPool", [stock, USDG, 3000, pool]);
-  const emptyPool = await chain.deploy("Fixtures", "MockV3Pool", [Q96 * 1_000_000n, 0n, 10_000]);
+  const emptyPool = await poolOf(venues, "MockV3Pool", [Q96 * 1_000_000n, 0n, 10_000], sorted);
   await chain.send("Fixtures", "MockVenues", venues, "setPool", [stock, USDG, 10_000, emptyPool]);
   await chain.send("Fixtures", "MockVenues", venues, "setV4Price", [v4PoolId(zeroAddress, USDG, 500, 10), (Q96 * 50n) / 1_000_000n]);
 
   const aero = await chain.deploy("Fixtures", "MockAeroFactory", []);
-  await chain.send("Fixtures", "MockAeroFactory", aero, "set", [stock, USDG, 50, await chain.deploy("Fixtures", "MockAeroPool", [sqrt])]);
-  await chain.send("Fixtures", "MockAeroFactory", aero, "set", [stock, USDG, 0, pair]);
+  await chain.send("Fixtures", "MockAeroFactory", aero, "set", [stock, USDG, 50, await poolOf(aero, "MockAeroPool", [sqrt], sorted, [10n ** 18n, 300_000_000n])]);
+  await chain.send("Fixtures", "MockAeroFactory", aero, "set", [stock, USDG, 0, await pair(aero)]);
   const ramsesV3 = await chain.deploy("Fixtures", "MockAeroFactory", []);
-  await chain.send("Fixtures", "MockAeroFactory", ramsesV3, "set", [stock, USDG, 1, await chain.deploy("Fixtures", "MockV3Pool", [sqrt, 5n, 900])]);
+  await chain.send("Fixtures", "MockAeroFactory", ramsesV3, "set", [stock, USDG, 1, await poolOf(ramsesV3, "MockV3Pool", [sqrt, 5n, 900], sorted, [10n ** 18n, 200_000_000n])]);
   const ramsesPairs = await chain.deploy("Fixtures", "MockRamsesPairFactory", []);
-  await chain.send("Fixtures", "MockRamsesPairFactory", ramsesPairs, "set", [pair]);
-  // Price 256 again, held in both token orders, plus an empty pool.
+  await chain.send("Fixtures", "MockRamsesPairFactory", ramsesPairs, "set", [await pair(ramsesPairs)]);
+  // Price 256 again, held in both token orders, plus an empty pool and one that holds a single side.
   const dlmm = await chain.deploy("Fixtures", "MockDlmmFactory", []);
   const Q128 = 2n ** 128n;
   const [perToken, perUsdg] = [(Q128 * 256n) / 10n ** 12n, (Q128 * 10n ** 12n) / 256n];
-  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [10, await chain.deploy("Fixtures", "MockDlmmPool", [stock, perToken, 10n ** 18n, 5_000_000n])]);
-  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [25, await chain.deploy("Fixtures", "MockDlmmPool", [USDG, perUsdg, 6_000_000n, 0n])]);
-  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [1, await chain.deploy("Fixtures", "MockDlmmPool", [stock, perToken, 0n, 0n])]);
+  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [10, await poolOf(dlmm, "MockDlmmPool", [stock, perToken, 10n ** 18n, 5_000_000n], [stock, USDG])]);
+  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [25, await poolOf(dlmm, "MockDlmmPool", [USDG, perUsdg, 6_000_000n, 10n ** 16n], [USDG, stock])]);
+  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [1, await poolOf(dlmm, "MockDlmmPool", [stock, perToken, 0n, 0n], [stock, USDG])]);
+  await chain.send("Fixtures", "MockDlmmFactory", dlmm, "add", [5, await poolOf(dlmm, "MockDlmmPool", [stock, perToken * 3n, 0n, 7_000_000n], [stock, USDG])]);
   return {
-    stock, weth,
+    stock, weth, sorted, venues, aero, feed, poolOf,
     env: {
       WETH_ADDRESS: weth, UNISWAP_V2_FACTORY: venues, UNISWAP_V3_FACTORY: venues, UNISWAP_V4_STATE_VIEW: venues,
       AERO_SLIPSTREAM_FACTORY: aero, AERO_VOLATILE_FACTORY: aero, RAMSES_V3_FACTORY: ramsesV3, RAMSES_PAIR_FACTORY: ramsesPairs, RAMSES_DLMM_FACTORY: dlmm,
-      EQUITY_LISTINGS: JSON.stringify({ AAPL: { token: stock, feed }, OLD: { token: old, feed: staleFeed }, PAUSED: { token: paused, feed: pausedFeed }, WRONG: { token: stock, feed }, EMPTY: { token: stock, feed: accounts.payer.address } }),
+      EQUITY_LISTINGS: JSON.stringify({ AAPL: { token: stock, feed, cik: "320193" }, OLD: { token: old, feed: staleFeed }, PAUSED: { token: paused, feed: pausedFeed }, WRONG: { token: stock, feed }, EMPTY: { token: stock, feed: accounts.payer.address } }),
     },
   };
 }
 
-/** Signs a payment as a client of CANON should. `seconds` shortens its validity. */
+/** Signs a payment as a client of Kyro should. `seconds` shortens its validity. */
 export async function signPayment(terms: PaymentTerms, payer: LocalAccount = accounts.payer, seconds?: number): Promise<{ payload: any; retrievalNonce: Hex }> {
   const signing = seconds ? { ...terms, accepts: terms.accepts.map((a) => ({ ...a, maxTimeoutSeconds: seconds })) } : terms;
-  const { payload, retrievalNonce } = await createCanonPayment(signing, payer as never, { chainId: 4663, asset: USDG, maxAmount: 10n ** 9n, payTo: terms.accepts[0]!.payTo as Hex });
+  const { payload, retrievalNonce } = await createKyroPayment(signing, payer as never, { chainId: 4663, asset: USDG, maxAmount: 10n ** 9n, payTo: terms.accepts[0]!.payTo as Hex });
   return { payload: { ...payload, accepted: terms.accepts[0] }, retrievalNonce };
 }
 
@@ -168,7 +178,7 @@ export async function onPostgres<T>(work: (client: pg.Client) => Promise<T>, dat
 
 /** The Postgres database that stands in for an SQLite one. The same file name gives the same database. */
 export async function postgresFor(url: string): Promise<{ url: string; name: string }> {
-  const name = `canon_test_${createHash("md5").update(url.startsWith("file:") ? url : randomUUID()).digest("hex")}`;
+  const name = `kyro_test_${createHash("md5").update(url.startsWith("file:") ? url : randomUUID()).digest("hex")}`;
   await onPostgres(async (client) => {
     if (!(await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name])).rowCount) await client.query(`CREATE DATABASE ${name}`);
   });
@@ -180,7 +190,7 @@ export async function postgresFor(url: string): Promise<{ url: string; name: str
 export async function startApi(env: Record<string, string>, logStream?: { write(line: string): void }) {
   const wanted = env.DATABASE_URL ?? ":memory:";
   const database = POSTGRES && !wanted.startsWith("postgres") ? await postgresFor(wanted) : null;
-  const config = loadConfig({ NODE_ENV: "test", LOG_LEVEL: "silent", ORACLE_PRIVATE_KEY: key(2), PUBLIC_API_URL: "http://canon.test", X402_CONFIRMATIONS: "1", ...env, DATABASE_URL: database?.url ?? wanted });
+  const config = loadConfig({ NODE_ENV: "test", LOG_LEVEL: "silent", ORACLE_PRIVATE_KEY: key(2), PUBLIC_API_URL: "http://kyro.test", X402_CONFIRMATIONS: "1", ...env, DATABASE_URL: database?.url ?? wanted }, { localChain: true });
   const store = await openStore(config.env.DATABASE_URL);
   const { app, service } = await buildApp(config, store, logStream);
   const url = await app.listen({ host: "127.0.0.1", port: Number(env.PORT ?? 0) });

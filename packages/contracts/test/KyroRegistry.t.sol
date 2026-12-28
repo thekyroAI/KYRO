@@ -2,11 +2,11 @@
 pragma solidity ^0.8.24;
 
 import {TestBase} from "./TestBase.sol";
-import {CanonRegistry} from "../src/CanonRegistry.sol";
+import {KyroRegistry} from "../src/KyroRegistry.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
-contract CanonRegistryTest is TestBase {
-    CanonRegistry registry;
+contract KyroRegistryTest is TestBase {
+    KyroRegistry registry;
     address owner = address(0xA11CE);
     address stranger = address(0xBAD);
     uint256 signerKey = 0x5167;
@@ -15,7 +15,7 @@ contract CanonRegistryTest is TestBase {
     function setUp() public {
         vm.warp(1_800_000_000);
         signer = vm.addr(signerKey);
-        registry = new CanonRegistry(owner, signer);
+        registry = new KyroRegistry(owner, signer);
     }
 
     function _pair(bytes32 a, bytes32 b) internal pure returns (bytes32) {
@@ -28,10 +28,10 @@ contract CanonRegistryTest is TestBase {
     }
 
     function test_constructorRejectsZeroAddresses() public {
-        vm.expectRevert(CanonRegistry.ZeroAddress.selector);
-        new CanonRegistry(owner, address(0));
+        vm.expectRevert(KyroRegistry.ZeroAddress.selector);
+        new KyroRegistry(owner, address(0));
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0)));
-        new CanonRegistry(address(0), signer);
+        new KyroRegistry(address(0), signer);
     }
 
     function test_onlyOwnerManagesSigners() public {
@@ -45,7 +45,7 @@ contract CanonRegistryTest is TestBase {
         registry.setSigner(stranger, true);
         assertTrue(registry.isSigner(stranger));
         registry.setSigner(signer, false);
-        vm.expectRevert(CanonRegistry.ZeroAddress.selector);
+        vm.expectRevert(KyroRegistry.ZeroAddress.selector);
         registry.setSigner(address(0), true);
         vm.stopPrank();
         assertFalse(registry.isSigner(signer));
@@ -67,13 +67,13 @@ contract CanonRegistryTest is TestBase {
         assertEq(registry.commitCheckpoint(bytes32(uint256(2)), 1, 1, 2), 2);
         assertEq(registry.getCheckpoint(2).committer, owner);
 
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.NotSignerOrOwner.selector, stranger));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.NotSignerOrOwner.selector, stranger));
         vm.prank(stranger);
         registry.commitCheckpoint(bytes32(uint256(3)), 1, 1, 2);
 
         vm.prank(owner);
         registry.setSigner(signer, false);
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.NotSignerOrOwner.selector, signer));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.NotSignerOrOwner.selector, signer));
         vm.prank(signer);
         registry.commitCheckpoint(bytes32(uint256(3)), 1, 1, 2);
     }
@@ -82,7 +82,7 @@ contract CanonRegistryTest is TestBase {
         uint256 id = _commit(bytes32(uint256(7)), 3);
         assertEq(id, 1);
         assertEq(registry.checkpointCount(), 1);
-        CanonRegistry.Checkpoint memory c = registry.getCheckpoint(1);
+        KyroRegistry.Checkpoint memory c = registry.getCheckpoint(1);
         assertEq(c.root, bytes32(uint256(7)));
         assertEq(c.leafCount, 3);
         assertEq(c.committedAt, block.timestamp);
@@ -91,25 +91,25 @@ contract CanonRegistryTest is TestBase {
 
     function test_commitRejectsInvalidInput() public {
         vm.startPrank(signer);
-        vm.expectRevert(CanonRegistry.EmptyCheckpoint.selector);
+        vm.expectRevert(KyroRegistry.EmptyCheckpoint.selector);
         registry.commitCheckpoint(bytes32(0), 1, 1, 2);
-        vm.expectRevert(CanonRegistry.EmptyCheckpoint.selector);
+        vm.expectRevert(KyroRegistry.EmptyCheckpoint.selector);
         registry.commitCheckpoint(bytes32(uint256(1)), 0, 1, 2);
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.InvalidPeriod.selector, 3, 2));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.InvalidPeriod.selector, 3, 2));
         registry.commitCheckpoint(bytes32(uint256(1)), 1, 3, 2);
         uint64 future = uint64(block.timestamp) + 1;
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.InvalidPeriod.selector, 1, future));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.InvalidPeriod.selector, 1, future));
         registry.commitCheckpoint(bytes32(uint256(1)), 1, 1, future);
         registry.commitCheckpoint(bytes32(uint256(1)), 1, 1, future - 1);
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.RootAlreadyCommitted.selector, bytes32(uint256(1)), 1));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.RootAlreadyCommitted.selector, bytes32(uint256(1)), 1));
         registry.commitCheckpoint(bytes32(uint256(1)), 1, 1, 2);
         vm.stopPrank();
     }
 
     function test_unknownCheckpointReverts() public {
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.UnknownCheckpoint.selector, 0));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.UnknownCheckpoint.selector, 0));
         registry.getCheckpoint(0);
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.UnknownCheckpoint.selector, 1));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.UnknownCheckpoint.selector, 1));
         registry.verifyInclusion(1, bytes32(0), new bytes32[](0));
     }
 
@@ -134,8 +134,8 @@ contract CanonRegistryTest is TestBase {
     }
 
     function test_verifyReceipt() public {
-        CanonRegistry.Receipt memory receipt =
-            CanonRegistry.Receipt(keccak256("payload"), bytes32(uint256(5)), signer, 1_700_000_050, keccak256("payment"));
+        KyroRegistry.Receipt memory receipt =
+            KyroRegistry.Receipt(keccak256("payload"), bytes32(uint256(5)), signer, 1_700_000_050, keccak256("payment"));
         bytes32 leaf = registry.receiptLeaf(
             receipt.payloadHash, receipt.nonce, receipt.signer, receipt.issuedAt, receipt.paymentTransaction
         );
@@ -166,7 +166,7 @@ contract CanonRegistryTest is TestBase {
         receipt.nonce = bytes32(uint256(5));
         receipt.payloadHash = keccak256("other");
         assertFalse(registry.verifyReceipt(id, receipt, proof));
-        vm.expectRevert(abi.encodeWithSelector(CanonRegistry.UnknownCheckpoint.selector, 2));
+        vm.expectRevert(abi.encodeWithSelector(KyroRegistry.UnknownCheckpoint.selector, 2));
         registry.verifyReceipt(2, receipt, proof);
     }
 
@@ -181,8 +181,8 @@ contract CanonRegistryTest is TestBase {
         assertFalse(registry.verifyInclusion(id, other, proof));
     }
 
-    function _attestation() internal view returns (CanonRegistry.CanonAttestation memory) {
-        return CanonRegistry.CanonAttestation({
+    function _attestation() internal view returns (KyroRegistry.KyroAttestation memory) {
+        return KyroRegistry.KyroAttestation({
             payloadHash: keccak256("data"),
             endpoint: "/v1/quote",
             nonce: bytes32(uint256(9)),
@@ -194,17 +194,17 @@ contract CanonRegistryTest is TestBase {
     }
 
     /// @dev Written out again here instead of calling attestationDigest, so a mistake there would be seen.
-    function _signed(uint256 key, CanonRegistry.CanonAttestation memory a) internal view returns (bytes memory) {
+    function _signed(uint256 key, KyroRegistry.KyroAttestation memory a) internal view returns (bytes memory) {
         bytes32 domain = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId)"),
-                keccak256("CANON"),
-                keccak256("2"),
+                keccak256("Kyro"),
+                keccak256("1"),
                 block.chainid
             )
         );
         bytes32 typeHash = keccak256(
-            "CanonAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)"
+            "KyroAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)"
         );
         bytes32 structHash = keccak256(
             abi.encode(
@@ -223,7 +223,7 @@ contract CanonRegistryTest is TestBase {
     }
 
     function test_verifyAttestation() public {
-        CanonRegistry.CanonAttestation memory a = _attestation();
+        KyroRegistry.KyroAttestation memory a = _attestation();
         bytes memory sig = _signed(signerKey, a);
         assertTrue(registry.verifyAttestation(a, sig));
         assertFalse(registry.verifyAttestation(a, _signed(0xDEAD, a)));
@@ -237,7 +237,7 @@ contract CanonRegistryTest is TestBase {
     function test_everyAttestationFieldIsSigned() public view {
         bytes memory sig = _signed(signerKey, _attestation());
         for (uint256 i; i < 7; ++i) {
-            CanonRegistry.CanonAttestation memory a = _attestation();
+            KyroRegistry.KyroAttestation memory a = _attestation();
             if (i == 0) a.payloadHash = keccak256("tampered");
             if (i == 1) a.endpoint = "/v1/normalize";
             if (i == 2) a.nonce = 0;
@@ -252,7 +252,7 @@ contract CanonRegistryTest is TestBase {
 
     /// @dev A paid response cannot be shown as free, nor a free one as paid.
     function test_paymentFieldsAreBothSetOrBothZero() public view {
-        CanonRegistry.CanonAttestation memory a = _attestation();
+        KyroRegistry.KyroAttestation memory a = _attestation();
         a.paymentTransactionHash = 0;
         assertFalse(registry.verifyAttestation(a, _signed(signerKey, a)));
         a = _attestation();
@@ -264,13 +264,13 @@ contract CanonRegistryTest is TestBase {
     }
 
     function test_expiryMustFollowIssue() public view {
-        CanonRegistry.CanonAttestation memory a = _attestation();
+        KyroRegistry.KyroAttestation memory a = _attestation();
         a.issuedAt = a.expiresAt;
         assertFalse(registry.verifyAttestation(a, _signed(signerKey, a)));
     }
 
     function test_rejectsMalleableTwin() public view {
-        CanonRegistry.CanonAttestation memory a = _attestation();
+        KyroRegistry.KyroAttestation memory a = _attestation();
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(signerKey, registry.attestationDigest(a));
         assertTrue(registry.verifyAttestation(a, abi.encodePacked(r, s, v)));
         bytes32 twin = bytes32(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141 - uint256(s));
@@ -278,7 +278,7 @@ contract CanonRegistryTest is TestBase {
     }
 
     function test_revokedSignerAndOtherChainAreRejected() public {
-        CanonRegistry.CanonAttestation memory a = _attestation();
+        KyroRegistry.KyroAttestation memory a = _attestation();
         bytes memory sig = _signed(signerKey, a);
         uint256 original = block.chainid;
         vm.chainId(original + 1);
@@ -296,8 +296,8 @@ contract CanonRegistryTest is TestBase {
         vm.warp(1_767_323_045);
         vm.prank(owner);
         registry.setSigner(0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A, true);
-        CanonRegistry.CanonAttestation memory a = CanonRegistry.CanonAttestation({
-            payloadHash: 0x4008673afb3085147ad5ba8377a3626c315fc4c6585325e4def9292aae292039,
+        KyroRegistry.KyroAttestation memory a = KyroRegistry.KyroAttestation({
+            payloadHash: 0xc5a8ac1ed1f170a867186ad4e24336c62942b41c209f1ef1520d607ab740f296,
             endpoint: "/v1/quote",
             nonce: 0xabababababababababababababababababababababababababababababababab,
             paymentTransactionHash: 0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd,
@@ -306,14 +306,14 @@ contract CanonRegistryTest is TestBase {
             expiresAt: 1_767_323_345
         });
         bytes memory paid =
-            hex"b3b5d6ee6045ae61ec4dc176bbf18662dc488b5faaaccc79edfa6162e87097467b42b81a935f3e691387b6d3639c9928104278663c2bf357ff5777bc2a5fff361c";
+            hex"f4ab8911629b66911a03af45e05e76f0e1824dd9047b129ae46165879700273548362815c194ea2e55835c239bd156756f83cdfcfd1a0121972d687c996f31511b";
         bytes memory free =
-            hex"97c0e9a9bfb94a27ee00131b8cfd0a47fe0aa7681b586db0bb49f13c967b3042023d21d8fb722fb953ffd1d31c3fa37a37101d60f1c5d740cf622d4195c8be621c";
-        assertEq(registry.attestationDigest(a), 0x0b888ffe05a5b56bc4b4d49139f9767d6aa68ec3d7d14c13cbaa2d71234e8748);
+            hex"8c891c839c19813c81f3e3b28a8d2270791d2239efa855dcb48bff8a40f978d9045ab58e42a4efe291cc9e6bc8a60e778af2676b7ab72612d93b6245e1e9a2221b";
+        assertEq(registry.attestationDigest(a), 0x4e06e891748f1333119990b17ac99e2a1570d192cadc9df8070731cffffd0d4a);
         assertTrue(registry.verifyAttestation(a, paid));
         assertFalse(registry.verifyAttestation(a, free));
         (a.paymentTransactionHash, a.paymentAuthorizationNonce) = (0, 0);
-        assertEq(registry.attestationDigest(a), 0xd3e5e4c8426ef2b309c031b05a6780438c40b88b9a692f9052810a0cf0aeab03);
+        assertEq(registry.attestationDigest(a), 0x8214defaa1b203f12daca6482a994dd20f8ccb64d8aaf67cf81ecc0131fee45a);
         assertTrue(registry.verifyAttestation(a, free));
         assertFalse(registry.verifyAttestation(a, paid));
     }

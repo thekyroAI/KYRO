@@ -56,7 +56,7 @@ describe("merkle", () => {
     }
     expect(() => merkleRoot([])).toThrow();
   });
-  it("matches the vector asserted in CanonRegistry.t.sol", () => {
+  it("matches the vector asserted in KyroRegistry.t.sol", () => {
     expect(receiptLeaf({ payloadHash: word(0x11), nonce: word(0x22), signer: "0x000000000000000000000000000000000000bEEF",
       issuedAt: 1_700_000_000n, paymentTransaction: word(0x33) })).toMatchInlineSnapshot(`"0xc01dad8db3a4f818c59719d2d90749a654ab3737f7ed138507714d34e3ff292c"`);
   });

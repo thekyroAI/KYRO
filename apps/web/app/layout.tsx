@@ -7,14 +7,17 @@ import { Logo } from "@/components/logo";
 import { Nav } from "@/components/nav";
 import { SocialLinks } from "@/components/social-links";
 import { TestBanner } from "@/components/test-banner";
-import { NETWORK } from "@/lib/network";
+import { FREE, NETWORK } from "@/lib/network";
 import "./globals.css";
 
+// Not from lib/api, which is for the browser.
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
+
 export const metadata: Metadata = {
-  title: NETWORK.test ? { default: "TEST | KYRO", template: "TEST | %s | KYRO" } : { default: "KYRO: signed data for AI agents", template: "%s | KYRO" },
+  title: NETWORK.test ? { default: "TEST | Kyro", template: "TEST | %s | Kyro" } : { default: "Kyro: signed data for AI agents", template: "%s | Kyro" },
   ...(NETWORK.test && { robots: { index: false, follow: false } }),
-  applicationName: "KYRO",
-  description: "Web and Robinhood Chain data, normalized and cryptographically signed, over REST and MCP.",
+  applicationName: "Kyro",
+  description: NETWORK.test ? "A test environment of Kyro. Its chain data, prices and payments are test data." : "Web and Robinhood Chain data, normalized and cryptographically signed, over REST and MCP.",
 };
 export const viewport: Viewport = { themeColor: "#F4F4F0" };
 
@@ -30,11 +33,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <div className="wrap">
             <div className="about">
               <div className="brand"><Logo /></div>
-              <p>Signed data for AI agents. KYRO is an independent project. It is not affiliated with Robinhood.</p>
+              <p>Signed data for AI agents. Kyro is an independent project. It is not affiliated with Robinhood.{FREE && " It is free, read-only and comes without any guarantee. Nothing here is financial advice."}</p>
               <SocialLinks />
             </div>
-            <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/mcp">MCP server</Link></nav>
-            <nav aria-label="Documentation"><strong>Documentation</strong><Link href="/docs">API documentation</Link><Link href="/docs#verify">Verify a response</Link><Link href="/docs#payment">Payments</Link></nav>
+            <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/verify">Verify a response</Link><Link href="/mcp">MCP server</Link></nav>
+            <nav aria-label="Documentation"><strong>Documentation</strong><Link href="/docs">API documentation</Link>{!FREE && <Link href="/docs#payment">Payments</Link>}<a href={`${API_URL}/openapi.json`}>OpenAPI</a><a href={`${API_URL}/llms.txt`}>llms.txt</a></nav>
           </div>
         </footer>
       </body>

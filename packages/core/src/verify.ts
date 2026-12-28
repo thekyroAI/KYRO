@@ -1,36 +1,51 @@
-import { type Hex, isAddressEqual, keccak256, recoverTypedDataAddress, stringToHex, zeroHash } from "viem";
+import { type Hex, getAddress, isAddress, isAddressEqual, keccak256, recoverTypedDataAddress, stringToHex, zeroHash } from "viem";
 import { type Attestation, type CanonicalEnvelope, type CanonicalPayload, assessFreshness, attestationSchema, envelopeSchema, inconsistency } from "./envelope.js";
 import { canonicalJson } from "./json.js";
 
 export type { CanonicalEnvelope } from "./envelope.js";
 
-/** CanonRegistry hashes this same type, under the domain of `canon/2`. So its `verifyAttestation` knows only those: see legacy.ts. */
-export const ATTESTATION_TYPES = {
-  CanonAttestation: [
-    { name: "payloadHash", type: "bytes32" },
-    { name: "endpoint", type: "string" },
-    { name: "nonce", type: "bytes32" },
-    { name: "paymentTransactionHash", type: "bytes32" },
-    { name: "paymentAuthorizationNonce", type: "bytes32" },
-    { name: "issuedAt", type: "uint64" },
-    { name: "expiresAt", type: "uint64" },
-  ],
-} as const;
+/** KyroRegistry hashes this same type under the same domain. */
+const FIELDS = [
+  { name: "payloadHash", type: "bytes32" },
+  { name: "endpoint", type: "string" },
+  { name: "nonce", type: "bytes32" },
+  { name: "paymentTransactionHash", type: "bytes32" },
+  { name: "paymentAuthorizationNonce", type: "bytes32" },
+  { name: "issuedAt", type: "uint64" },
+  { name: "expiresAt", type: "uint64" },
+] as const;
+export const ATTESTATION_TYPES = { KyroAttestation: FIELDS } as const;
 
-export const attestationDomain = (chainId: number) => ({ name: "CANON", version: "3", chainId }) as const;
+/** What a signature is made for. The names of an older format differ: see legacy.ts. */
+export interface Signing {
+  domain: string;
+  version: string;
+  type: string;
+}
+export const SIGNING: Signing = { domain: "Kyro", version: "1", type: "KyroAttestation" };
+export const attestationDomain = (chainId: number) => ({ name: "Kyro", version: "1", chainId }) as const;
 
 export const unixSeconds = (iso: string): bigint => BigInt(Math.floor(Date.parse(iso) / 1000));
+
+/**
+ * What the payload hash covers: everything but `attestation`, which holds the hash, and `release`, which others sign once
+ * the hash exists. This is the only place that says so, for whoever signs and for whoever checks.
+ */
+export function signedPart(envelope: object): CanonicalPayload {
+  const { attestation: _, release: __, ...payload } = envelope as Record<string, unknown>;
+  return payload as unknown as CanonicalPayload;
+}
 
 export function hashPayload(payload: CanonicalPayload): Hex {
   return keccak256(stringToHex(canonicalJson(payload)));
 }
 
 /** No payment is null in JSON and zero in the signed message. */
-export function attestationTypedData(endpoint: string, attestation: Omit<Attestation, "signature">, domain: { name: string; version: string; chainId: number } = attestationDomain(attestation.chainId)) {
+export function attestationTypedData(endpoint: string, attestation: Omit<Attestation, "signature">, signing: Signing = SIGNING) {
   return {
-    domain,
-    types: ATTESTATION_TYPES,
-    primaryType: "CanonAttestation",
+    domain: { name: signing.domain, version: signing.version, chainId: attestation.chainId },
+    types: { [signing.type]: FIELDS },
+    primaryType: signing.type,
     message: {
       payloadHash: attestation.payloadHash as Hex,
       endpoint,
@@ -40,7 +55,7 @@ export function attestationTypedData(endpoint: string, attestation: Omit<Attesta
       issuedAt: unixSeconds(attestation.issuedAt),
       expiresAt: unixSeconds(attestation.expiresAt),
     },
-  } as const;
+  };
 }
 
 export interface VerificationResult {
@@ -50,13 +65,22 @@ export interface VerificationResult {
   expired: boolean;
   /** Whether the data is too old now, as opposed to `isStale`, which describes when it was fetched. */
   staleNow: boolean;
+  /** Who really signed it, whom the response names as its signer, and whom it was checked against. */
   recoveredSigner: string | null;
+  claimedSigner: string | null;
+  expectedSigner: string;
   computedPayloadHash: string | null;
+  /**
+   * `signature`: it was made for exactly this content, by the signer that the response names or by the expected one.
+   * `signer`: both of those are the expected one.
+   */
   checks: { schema: boolean; payloadHash: boolean; consistency: boolean; signature: boolean; signer: boolean };
   reason: string | null;
 }
 
 const HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
+/** One message has one valid signature by a key: neither its high-s twin nor another way to write `v` counts, as in the contract. */
+const isCanonical = (signature: string) => BigInt(`0x${signature.slice(66, 130)}`) <= HALF_ORDER && /1[bc]$/.test(signature);
 
 /**
  * Verifies the answer to a call that nobody paid for, offline. `expectedSigner` must come from somewhere you trust, never
@@ -69,6 +93,11 @@ export async function verifyCanonicalEnvelope(envelope: unknown, expectedSigner:
   return { ...result, valid: false, reason: "This response names a payment, and its signature alone does not prove one. Check it with verifyPaidResponse" };
 }
 
+/** What no honest answer exceeds. Without a limit, whoever once got hold of a key could sign answers that stay valid for decades. */
+export const MAX_VALIDITY_MS = 24 * 60 * 60_000;
+/** How far the clock of whoever signed may be ahead of the one here. */
+export const MAX_CLOCK_LEAD_MS = 5 * 60_000;
+
 export interface CheckOptions {
   now?: Date;
   expectedChainId?: number;
@@ -76,37 +105,47 @@ export interface CheckOptions {
 /** Another format than the current one: see legacy.ts. */
 export interface Format {
   schema: { safeParse(value: unknown): { success: true } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } } };
-  version: string;
+  signing: Signing;
+  /** Whether `release` can stand beside what was signed. */
+  release: boolean;
 }
 
 /**
  * Whether an envelope is intact, and `expectedSigner` signed it. This is one step of checking a paid response, and shows
  * nothing about the payment.
  */
-export async function checkAttestation(envelope: unknown, expectedSigner: string, options: CheckOptions = {}, format: Format = { schema: envelopeSchema, version: "3" }): Promise<VerificationResult> {
+export async function checkAttestation(envelope: unknown, expectedSigner: string, options: CheckOptions = {}, format: Format = { schema: envelopeSchema, signing: SIGNING, release: true }): Promise<VerificationResult> {
   const now = options.now ?? new Date();
   const result: VerificationResult = {
     valid: false,
     expired: false,
     staleNow: true,
     recoveredSigner: null,
+    claimedSigner: null,
+    expectedSigner,
     computedPayloadHash: null,
     checks: { schema: false, payloadHash: false, consistency: false, signature: false, signer: false },
     reason: null,
   };
   const fail = (reason: string) => ({ ...result, reason });
 
-  const parsed = format.schema.safeParse(envelope);
+  const { release: _, ...rest } = (typeof envelope === "object" && envelope !== null ? envelope : {}) as Record<string, unknown>;
+  const parsed = format.schema.safeParse(format.release && typeof envelope === "object" && envelope !== null && !Array.isArray(envelope) ? rest : envelope);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return fail(`Malformed envelope at ${issue?.path.join(".") || "root"}: ${issue?.message}`);
   }
   // Hash what was received, not the parser's copy, so nothing can be dropped before hashing.
-  const { attestation, ...payload } = envelope as CanonicalEnvelope;
+  const { attestation } = envelope as CanonicalEnvelope;
+  const payload = signedPart(envelope as object);
+  result.claimedSigner = attestation.signer;
   if ((attestation.paymentTransactionHash === null) !== (attestation.paymentAuthorizationNonce === null))
     return fail("The two payment fields must both be set or both be null");
-  if (Date.parse(attestation.expiresAt) <= Date.parse(attestation.issuedAt)) return fail("expiresAt is not after issuedAt");
-  result.expired = Date.parse(attestation.expiresAt) < now.getTime();
+  const [issuedAt, expiresAt] = [Date.parse(attestation.issuedAt), Date.parse(attestation.expiresAt)];
+  if (expiresAt <= issuedAt) return fail("expiresAt is not after issuedAt");
+  if (expiresAt - issuedAt > MAX_VALIDITY_MS) return fail("The response claims to be valid for more than 24 hours");
+  if (issuedAt - now.getTime() > MAX_CLOCK_LEAD_MS) return fail("The response is dated more than 5 minutes in the future. Check the clock of this machine");
+  result.expired = expiresAt < now.getTime();
   if (options.expectedChainId !== undefined && attestation.chainId !== options.expectedChainId)
     return fail(`Envelope is for chain ${attestation.chainId}, expected ${options.expectedChainId}`);
   result.checks.schema = true;
@@ -126,28 +165,27 @@ export async function checkAttestation(envelope: unknown, expectedSigner: string
 
   const { signature } = attestation;
   try {
-    // Rejecting the malleable high-s twin keeps one valid signature per message, as the contract does.
-    if (BigInt(`0x${signature.slice(66, 130)}`) > HALF_ORDER) return fail("Signature is not in canonical form");
-    result.recoveredSigner = await recoverTypedDataAddress({ ...attestationTypedData(payload.endpoint, attestation, { ...attestationDomain(attestation.chainId), version: format.version }), signature: signature as Hex });
+    if (!isCanonical(signature)) return fail("Signature is not in canonical form");
+    result.recoveredSigner = await recoverTypedDataAddress({ ...attestationTypedData(payload.endpoint, attestation, format.signing), signature: signature as Hex });
   } catch {
     return fail("Signature is not recoverable");
   }
+  if (!isAddress(expectedSigner, { strict: false })) return fail("Expected signer is not a valid address");
+  const recovered = result.recoveredSigner as Hex;
+  // Recovering finds some address for any signature. Only an address that somebody named makes it one for this content.
+  const [isClaimed, isExpected] = [isAddressEqual(recovered, attestation.signer as Hex), isAddressEqual(recovered, expectedSigner)];
+  const who = `recovered ${recovered}, expected ${getAddress(expectedSigner)}, and the response names ${getAddress(attestation.signer)}`;
+  if (!isClaimed && !isExpected) return fail(`Signature does not match the content: ${who}`);
   result.checks.signature = true;
-
-  try {
-    result.checks.signer =
-      isAddressEqual(result.recoveredSigner as Hex, expectedSigner as Hex) &&
-      isAddressEqual(attestation.signer as Hex, expectedSigner as Hex);
-  } catch {
-    return fail("Expected signer is not a valid address");
-  }
-  if (!result.checks.signer) return fail(`Signed by ${result.recoveredSigner}, expected ${expectedSigner}`);
+  if (!isClaimed) return fail(`The response names another signer than the one who signed it: ${who}`);
+  if (!isExpected) return fail(`Signed by somebody else than expected: ${who}`);
+  result.checks.signer = true;
   result.valid = true;
   return result;
 }
 
 /**
- * Checks, offline, the corrected attestation in a receipt. CANON signs one if a chain reorganization moved a payment to
+ * Checks, offline, the corrected attestation in a receipt. Kyro signs one if a chain reorganization moved a payment to
  * another transaction after the response was signed. It repeats the envelope's attestation with the new transaction.
  * It is evidence about the payment only: the envelope itself does not change, and does not become valid for longer.
  */
@@ -162,7 +200,7 @@ export async function verifyCorrection(envelope: unknown, correction: unknown, e
   if (attestation.paymentTransactionHash === null || paymentTransactionHash === null) return fail("Only the payment of a paid response can be corrected");
   if (paymentTransactionHash === attestation.paymentTransactionHash) return fail("The correction names the same transaction");
   for (const [name, value] of Object.entries(rest)) if (attestation[name as keyof Attestation] !== value) return fail(`The correction has a different ${name}`);
-  if (BigInt(`0x${signature.slice(66, 130)}`) > HALF_ORDER) return fail("Signature is not in canonical form");
+  if (!isCanonical(signature)) return fail("Signature is not in canonical form");
   const signer = await recoverTypedDataAddress({ ...attestationTypedData(endpoint, parsed.data), signature: signature as Hex }).catch(() => null);
   if (!signer || !isAddressEqual(signer, expectedSigner as Hex)) return fail(`Signed by ${signer}, expected ${expectedSigner}`);
   return { valid: true, paymentTransactionHash, reason: null };

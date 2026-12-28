@@ -2,8 +2,8 @@
 import { backendOf } from "./hosted";
 
 /** What the API reads. Everything else stays here, above all cookies: one of them lets its owner into the preview. */
-const TO_BACKEND = /^(accept|content-type|last-event-id|payment-signature|x-payment|x-canon-.+|mcp-.+)$/;
-const TO_BROWSER = /^(content-type|retry-after|payment-required|payment-response|x-canon-.+|mcp-.+)$/;
+const TO_BACKEND = /^(accept|content-type|last-event-id|payment-signature|x-payment|x-kyro-.+|mcp-.+)$/;
+const TO_BROWSER = /^(content-type|retry-after|payment-required|payment-response|x-kyro-.+|mcp-.+)$/;
 const TIMEOUT_MS = 55_000;
 
 const only = (headers: Headers, names: RegExp) => new Headers([...headers].filter(([name]) => names.test(name)));

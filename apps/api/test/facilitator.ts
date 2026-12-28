@@ -16,7 +16,7 @@ export async function startFacilitator(rpcUrl: string, key: Hex, token: string, 
   const chain = { id: 4663, name: "local", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [rpcUrl] } } };
   const wallet = createWalletClient({ account: privateKeyToAccount(key), chain, transport: http(rpcUrl) }).extend(publicActions);
   const facilitator = new x402Facilitator().register(network, new ExactEvmScheme(toFacilitatorEvmSigner({ ...wallet, address: wallet.account.address } as never)));
-  const state = { calls: [] as Route[], unauthorized: 0 };
+  const state = { calls: [] as Route[], bodies: [] as string[], unauthorized: 0 };
   let failure: { route: Route; status: number; afterSettling: boolean } | null = null;
   let lie: string | null = null;
 
@@ -30,6 +30,7 @@ export async function startFacilitator(rpcUrl: string, key: Hex, token: string, 
     }
     let text = "";
     for await (const chunk of request) text += chunk;
+    state.bodies.push(text);
     const fail = failure?.route === route ? failure : null;
     if (fail) failure = null;
     if (fail && !fail.afterSettling) return send(fail.status, { error: "unavailable" });

@@ -1,4 +1,4 @@
-import { CanonError } from "@canon/core";
+import { KyroError } from "@kyro/core";
 import { ZodError } from "zod";
 import type { PaymentView } from "./payment-state.js";
 
@@ -9,7 +9,7 @@ export interface ErrorBody {
 
 /** Turns any thrown value into something safe to send. Unexpected errors are not described to the caller. */
 export function publicError(error: unknown): { status: number; body: ErrorBody } {
-  if (error instanceof CanonError) return { status: error.status, body: { error: { code: error.code, message: error.message } } };
+  if (error instanceof KyroError) return { status: error.status, body: { error: { code: error.code, message: error.message } } };
   if (error instanceof ZodError) {
     const details = error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message }));
     const first = details[0];

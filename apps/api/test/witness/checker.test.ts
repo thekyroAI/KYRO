@@ -1,7 +1,7 @@
 // Version 7: nobody decides alone. What a stolen API or a stolen checker can still do, what an honest checker makes of false
 // claims, and how each thing that can be stuck comes to an end.
 import { createHash, randomUUID } from "node:crypto";
-import { type OperatorList, TRANSFER_WITH_AUTHORIZATION, createChain, judge, randomNonce, signAttestation } from "@canon/core";
+import { type OperatorList, TRANSFER_WITH_AUTHORIZATION, createChain, judge, randomNonce, signAttestation } from "@kyro/core";
 import pg from "pg";
 import { type Hex, parseSignature } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -286,7 +286,7 @@ describe.skipIf(!HAS_CLUSTERS)("the payment checker", () => {
 
   // ----------------------------------------------------------------------------------------- what can be stuck, and how it ends
 
-  /** Charged, and CANON stopped before there was a response. */
+  /** Charged, and Kyro stopped before there was a response. */
   const charged = async () => {
     const p = await world.pay(api);
     vi.spyOn(api.store, "saveCandidate").mockRejectedValueOnce(new Error("died"));
@@ -733,7 +733,7 @@ describe.skipIf(!HAS_CLUSTERS)("the rules of version 7 in the witness itself", (
     await sql("UPDATE canon_witness.state SET server = canon_witness._server()");
     const [{ deployment }] = await sql("SELECT deployment FROM canon_witness.state");
     list = await firstList(deployment);
-    const { listText } = await import("@canon/core");
+    const { listText } = await import("@kyro/core");
     const { message, sign } = await import("./operators.js");
     const m = await message(sql, "start", "1", { content: pinOf(list).hash });
     await sql("SELECT canon_witness.establish(6, $1, $2, $3)", [JSON.stringify(m), JSON.stringify(Object.fromEntries(await Promise.all(["alice", "bob", "carol"].map(async (who) => [who, await sign(m, who)])))), listText(list)]);

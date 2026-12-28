@@ -3,7 +3,7 @@
  * `PaymentGate.stateOf` found out. Every other error says what went wrong, and nothing about money.
  */
 export type PaymentStatus =
-  /** CANON has not submitted it. Whoever holds it still can, until it expires. */
+  /** Kyro has not submitted it. Whoever holds it still can, until it expires. */
   | "not_submitted"
   /** Nobody can say yet, or it could not be checked. */
   | "may_be_charged"
@@ -37,7 +37,7 @@ export function describe({ status, because, transactionHash, validBefore, retry,
   const isPast = validBefore !== null && Date.parse(validBefore) <= Date.now();
   switch (status) {
     case "not_submitted": {
-      const fact = `KYRO has not submitted this payment. ${isPast ? `It expired at ${validBefore}, which is final once a finalized block is later than that` : `It can still be used until ${validBefore ?? "it expires"}`}.`;
+      const fact = `Kyro has not submitted this payment. ${isPast ? `It expired at ${validBefore}, which is final once a finalized block is later than that` : `It can still be used until ${validBefore ?? "it expires"}`}.`;
       return retry ? `${fact} ${mayPayAgain ? "To use it, keep it and its retrieval nonce" : RETRY}.` : fact;
     }
     case "may_be_charged":

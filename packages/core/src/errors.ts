@@ -42,7 +42,7 @@ const STATUS: Record<ErrorCode, number> = {
 };
 
 /** An error whose message is safe to return to callers. */
-export class CanonError extends Error {
+export class KyroError extends Error {
   readonly status: number;
   constructor(
     readonly code: ErrorCode,
@@ -50,7 +50,7 @@ export class CanonError extends Error {
     options?: { cause?: unknown },
   ) {
     super(message, options);
-    this.name = "CanonError";
+    this.name = "KyroError";
     this.status = STATUS[code];
   }
 }

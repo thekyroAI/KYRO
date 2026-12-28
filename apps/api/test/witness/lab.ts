@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   type Agreed, type Bundle, type CanonicalEnvelope, type CanonicalPayload, type Confirmation, type JournalKind, type KeeperAnswer, type OperatorList, type PaidCheck, type Proposal, type Reader, type RefundRecord, type Release, type Rule, type Statement, canonicalJson, contentHash, createChain,
   followLists, journalTypedData, listText, paymentId, paymentNonce, proposalHash, randomNonce, refundNonce, sealText, signEnvelope, verifyPaidResponse, TRANSFER_WITH_AUTHORIZATION, approvalTypedData, MAX_APPROVAL_SECONDS,
-} from "@canon/core";
+} from "@kyro/core";
 import { type Address, type Hex, type LocalAccount, encodeFunctionData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { recordOf } from "../../src/refunds.js";
@@ -59,7 +59,7 @@ export async function createLab({ terms = {} }: { terms?: Partial<OperatorList["
     chain, keepers, list, client, place, signers, sign, payload, refundWallet, register,
     rules: () => keepers.clients[0].lists().then((lists) => followLists(pinOf(list), lists)) as Promise<Rule[]>,
     /** A payment as a client signs it. It is not on the chain yet. */
-    async authorize({ units = PRICE, to = chain.vault as Address, payer = accounts.payer, binding = { api: "http://canon.test", deployment, epoch: "1" } }: How = {}): Promise<Omit<Paid, "transaction"> & { data: Hex }> {
+    async authorize({ units = PRICE, to = chain.vault as Address, payer = accounts.payer, binding = { api: "http://kyro.test", deployment, epoch: "1" } }: How = {}): Promise<Omit<Paid, "transaction"> & { data: Hex }> {
       const secret = randomNonce() as Hex;
       const nonce = paymentNonce(binding, secret);
       const message = { from: payer.address, to, value: units, validAfter: 0n, validBefore: BigInt(seconds() + 900), nonce };

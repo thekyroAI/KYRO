@@ -1,4 +1,4 @@
-import { type Bundle, CanonError, type CanonicalEnvelope, type ChainContext, type KeeperAnswer, type KeeperClient, type PaidCheck, type PaymentBinding, type Proposal, type Reader, type Recorded, type Release, type Rule, canonicalJson, contentHash, followLists, journalTypedData, keeperClient, openText, paymentId, paymentNonce, randomNonce, sealText, verifyPaidResponse } from "@canon/core";
+import { type Bundle, KyroError, type CanonicalEnvelope, type ChainContext, type KeeperAnswer, type KeeperClient, type PaidCheck, type PaymentBinding, type Proposal, type Reader, type Recorded, type Release, type Rule, canonicalJson, contentHash, followLists, journalTypedData, keeperClient, openText, paymentId, paymentNonce, randomNonce, sealText, verifyPaidResponse } from "@kyro/core";
 import type { FastifyBaseLogger } from "fastify";
 import type { Hex, LocalAccount } from "viem";
 import type { Pin } from "./authority.js";
@@ -31,7 +31,7 @@ const LISTS_MS = 30_000;
 const PROPOSAL_SECONDS = 300;
 /** How long one request waits until a response is public. */
 const PUBLIC_MS = 20_000;
-const waiting = (why: string) => new CanonError("PAYMENT_IN_PROGRESS", `This payment was taken, and its response is on record. It is sent once both keepers have it and it is public. Retry with the same payment: ${why}`);
+const waiting = (why: string) => new KyroError("PAYMENT_IN_PROGRESS", `This payment was taken, and its response is on record. It is sent once both keepers have it and it is public. Retry with the same payment: ${why}`);
 
 /**
  * Has the decided response recorded by both keepers and made public. Until that is done it does not count, so nothing is
@@ -60,7 +60,7 @@ export class Releaser {
     return this.#ready;
   }
   async #check(): Promise<void> {
-    const no = (why: string, cause?: unknown) => new CanonError("UPSTREAM_UNAVAILABLE", `Payments are not taken now, because ${why}`, { cause });
+    const no = (why: string, cause?: unknown) => new KyroError("UPSTREAM_UNAVAILABLE", `Payments are not taken now, because ${why}`, { cause });
     const [one, two] = this.options.keepers;
     // The second one first: it is never ahead of what the first has a moment later.
     const { first, second } = await (async () => {
@@ -107,7 +107,7 @@ export class Releaser {
       return null;
     }
     const text = sealed && (await openText(sealed, secret, payment).catch(() => null));
-    if (!text || contentHash(text) !== known.bundle.proposal.content) throw new CanonError("PAYMENT_HELD", "The keepers have a response on record for this payment that cannot be read, so the operator has to look at it");
+    if (!text || contentHash(text) !== known.bundle.proposal.content) throw new KyroError("PAYMENT_HELD", "The keepers have a response on record for this payment that cannot be read, so the operator has to look at it");
     return text;
   }
 
@@ -124,7 +124,7 @@ export class Releaser {
       if (answer.ok) return answer;
       this.options.log[answer.waits ? "warn" : "error"]({ payment: row.id, why: answer.why }, "a response could not be released");
       if (answer.waits) throw waiting("a keeper waits");
-      throw new CanonError("PAYMENT_HELD", `A keeper refuses the response of this payment, so the operator has to look at it. Payment ${row.id}, authorization nonce ${row.authorizationNonce}`);
+      throw new KyroError("PAYMENT_HELD", `A keeper refuses the response of this payment, so the operator has to look at it. Payment ${row.id}, authorization nonce ${row.authorizationNonce}`);
     };
     let recorded = await first.recorded(payment);
     if (!recorded.ok && recorded.waits) {
@@ -163,7 +163,7 @@ export class Releaser {
     if (answer.done) return { bundle: answer.bundle, sealed };
     this.options.log[answer.waits ? "warn" : "error"]({ key, why: answer.why }, "the checker does not confirm a response for the keepers");
     if (answer.waits) throw waiting("the checker waits");
-    throw new CanonError("PAYMENT_HELD", "The payment checker does not confirm this response, so the operator has to look at it");
+    throw new KyroError("PAYMENT_HELD", "The payment checker does not confirm this response, so the operator has to look at it");
   }
 
   /** The same check that a payer makes, with this API's own provider. It proves nothing to anyone else. */

@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { type ChainContext, CanonError, type EndpointPath, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@canon/core";
+import { type ChainContext, KyroError, type EndpointPath, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@kyro/core";
 import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import { type PaymentPayload, type PaymentRequired, type PaymentRequirements, SettleError } from "@x402/core/types";
 import { ExactEvmScheme as ExactServerScheme } from "@x402/evm/exact/server";
@@ -52,7 +52,7 @@ const CONFIRMATION_TIMEOUT_MS = 20_000;
 /** Longer authorizations are refused, so that the fate of every payment is known within this time. */
 const MAX_VALIDITY_SECONDS = 900;
 const LOG_WINDOW = 9_000n;
-/** How far back to look for a payment that was taken before CANON first saw it. About 3.5 hours at 0.12 seconds a block. */
+/** How far back to look for a payment that was taken before Kyro first saw it. About 3.5 hours at 0.12 seconds a block. */
 const MAX_LOOKBACK = 12n * LOG_WINDOW;
 /** How many payments one payer can have open without holding enough USDG for all of them. */
 const MAX_UNCOVERED = 10;
@@ -62,7 +62,7 @@ const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(
 const isOpen = ({ status }: PaymentRow) => ["claimed", "prepared", "settling", "settled"].includes(status);
 const hashSignature = (signature: string) => keccak256(stringToHex(signature.toLowerCase()));
 /** One hash over all three, so a match proves them together and a mismatch does not say which part was wrong. */
-const hashRetrieval = (authorizationKey: string, requestHash: Hex, secret: string) => keccak256(stringToHex(`CANON retrieval\n${authorizationKey}\n${requestHash}\n${secret}`));
+const hashRetrieval = (authorizationKey: string, requestHash: Hex, secret: string) => keccak256(stringToHex(`KYRO retrieval\n${authorizationKey}\n${requestHash}\n${secret}`));
 /** Whether whoever sent this secret made the payment, and for this very request. */
 export const isPayer = (row: PaymentRow, requestHash: Hex, secret: string) => same(row.retrievalHash, hashRetrieval(row.authorizationKey, requestHash, secret));
 const uint = z.string().regex(/^\d{1,78}$/).transform(BigInt);
@@ -84,15 +84,15 @@ const STATE_TIMEOUT_MS = 3_000;
 
 export const registration = (row: PaymentRow): Registration => ({ key: row.authorizationKey, validBefore: row.validBefore, payer: row.payer, asset: row.asset, payTo: row.payTo, amountUnits: row.amountUnits });
 export const heldError = (row: Pick<PaymentRow, "authorizationNonce">) =>
-  new CanonError("PAYMENT_HELD", `This payment waits for the operator, who has to make sure that nothing was decided about it before a restart. The operator can look it up by its authorization nonce, ${row.authorizationNonce}`);
+  new KyroError("PAYMENT_HELD", `This payment waits for the operator, who has to make sure that nothing was decided about it before a restart. The operator can look it up by its authorization nonce, ${row.authorizationNonce}`);
 
-const otherAmount = ({ amountUnits }: PaymentRow, paidUnits: string) => `The authorization was used to send KYRO ${paidUnits} units instead of the ${amountUnits} that were agreed, so there is no response for it, and the operator has to look at it`;
+const otherAmount = ({ amountUnits }: PaymentRow, paidUnits: string) => `The authorization was used to send Kyro ${paidUnits} units instead of the ${amountUnits} that were agreed, so there is no response for it, and the operator has to look at it`;
 
 type Outcome =
   | ({ status: "paid" } & Transfer)
   /** Decided by a finalized block. */
   | { status: "void"; reason: string }
-  /** The authorization sent CANON something else than was agreed, and a finalized block has it. So money came in. */
+  /** The authorization sent Kyro something else than was agreed, and a finalized block has it. So money came in. */
   | ({ status: "otherwise"; reason: string; paidUnits: string } & Transfer)
   /** It looks as if it will be void, but the block that says so could still be replaced. */
   | { status: "doomed"; reason: string }
@@ -111,7 +111,7 @@ export class PaymentGate {
   /** False if data is free now. Payments already on record are still finished, but no charge is submitted any more. */
   readonly enforced: boolean;
   readonly #payTo: Address;
-  /** Set if CANON settles with its own gas wallet. */
+  /** Set if Kyro settles with its own gas wallet. */
   readonly #sender: GasSender | null;
   #ready: Promise<void> | null = null;
 
@@ -174,12 +174,12 @@ export class PaymentGate {
         this.#finalized(),
       ]),
     );
-    if (actual !== expected) throw new CanonError("PAYMENT_ERROR", "USDG signing domain does not match X402_ASSET_NAME and X402_ASSET_VERSION");
+    if (actual !== expected) throw new KyroError("PAYMENT_ERROR", "USDG signing domain does not match X402_ASSET_NAME and X402_ASSET_VERSION");
     try {
       await this.#server.initialize();
       await this.#requirements(1n, this.#payTo);
     } catch (error) {
-      throw new CanonError("UPSTREAM_UNAVAILABLE", `The x402 facilitator is unreachable or does not support exact payments on ${this.network}`, { cause: error });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The x402 facilitator is unreachable or does not support exact payments on ${this.network}`, { cause: error });
     }
   }
 
@@ -190,7 +190,7 @@ export class PaymentGate {
   }
 
   async #requirements(units: bigint, payTo: string): Promise<PaymentRequirements[]> {
-    const canon = await this.binding();
+    const kyro = await this.binding();
     return this.#server.buildPaymentRequirements({
       scheme: "exact",
       network: this.network,
@@ -198,7 +198,7 @@ export class PaymentGate {
       price: {
         amount: units.toString(),
         asset: this.config.chain.usdg,
-        extra: { name: this.config.env.X402_ASSET_NAME, version: this.config.env.X402_ASSET_VERSION, canon },
+        extra: { name: this.config.env.X402_ASSET_NAME, version: this.config.env.X402_ASSET_VERSION, kyro },
       },
       maxTimeoutSeconds: PAYMENT_TIMEOUT_SECONDS,
     });
@@ -222,7 +222,7 @@ export class PaymentGate {
   }
 
   /** What a payment was made for, as its payer says. The nonce of the payment shows whether that is true. */
-  boundTo = (payment: PaymentPayload): PaymentBinding | undefined => payment.accepted?.extra?.canon as PaymentBinding | undefined;
+  boundTo = (payment: PaymentPayload): PaymentBinding | undefined => payment.accepted?.extra?.kyro as PaymentBinding | undefined;
 
   /** The payment on record that this request holds, if there is still something to do or to collect. Proves nothing yet. */
   async collectable(payment: unknown): Promise<PaymentRow | null> {
@@ -239,22 +239,22 @@ export class PaymentGate {
   async open(input: PaidRequest): Promise<HeldPayment | null> {
     if (input.payment === undefined) {
       if (input.units === 0n) return null;
-      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createCanonPayment in @canon/core does this; see ${this.config.publicUrl}/llms.txt`);
+      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createKyroPayment in @kyro/core/pay does this, and kyroExactScheme does it for the x402 library; see ${this.config.publicUrl}/llms.txt`);
     }
     if (!this.enforced && !input.onlyRecorded && !(await this.store.findPayment({ authorizationKey: this.#identify(input.payment)?.key ?? "" }))) return null;
     const payload = input.payment as PaymentPayload;
     const parsed = authorizationSchema.safeParse(payload?.payload);
     // Not a request for another payment, because this could be a damaged copy of one that was taken.
-    if (!parsed.success) throw new CanonError("INVALID_REQUEST", "Expected an x402 v2 exact payment with an EIP-3009 authorization");
+    if (!parsed.success) throw new KyroError("INVALID_REQUEST", "Expected an x402 v2 exact payment with an EIP-3009 authorization");
     const { signature, authorization } = parsed.data;
     const { from: payer, nonce } = authorization;
     if (payload.x402Version !== 2) {
       const reason = "Expected an x402 v2 payment";
-      throw (await this.store.findPayment({ authorizationKey: this.#key(payer, nonce) })) ? new CanonError("INVALID_REQUEST", reason) : await this.#demand(input, reason);
+      throw (await this.store.findPayment({ authorizationKey: this.#key(payer, nonce) })) ? new KyroError("INVALID_REQUEST", reason) : await this.#demand(input, reason);
     }
     const { retrievalNonce } = input;
     if (retrievalNonce === undefined || !hash32.test(retrievalNonce) || retrievalNonce === zeroHash || retrievalNonce === nonce)
-      throw new CanonError("INVALID_REQUEST", "A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce)");
+      throw new KyroError("INVALID_REQUEST", "A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce), once. The exact scheme of the x402 library sends none: register kyroExactScheme from @kyro/core/pay instead");
 
     const authorizationKey = this.#key(payer, nonce);
     const signatureHash = hashSignature(signature);
@@ -263,7 +263,7 @@ export class PaymentGate {
 
     let row = await this.store.findPayment({ authorizationKey });
     if (!row) {
-      if (input.onlyRecorded) throw new CanonError("RATE_LIMITED", "Too many requests from this address. Only payments already on record are served; retry in a minute");
+      if (input.onlyRecorded) throw new KyroError("RATE_LIMITED", "Too many requests from this address. Only payments already on record are served; retry in a minute");
       if (input.units === 0n) return null;
       const refuse = (reason: string) => this.#demand(input, reason);
       await this.ready();
@@ -278,7 +278,7 @@ export class PaymentGate {
         // would be wrong, and so would serving it.
         if (await this.#isSpent({ asset: this.config.chain.usdg, payer, authorizationNonce: nonce })) {
           this.log.warn({ payer, authorizationNonce: nonce }, "someone presented a payment that was taken but is not on record here");
-          throw new CanonError("PAYMENT_HELD", `This payment was already used or cancelled, but it is not on record here for this request. If it was yours, ask the operator to look into authorization nonce ${nonce}`);
+          throw new KyroError("PAYMENT_HELD", `This payment was already used or cancelled, but it is not on record here for this request. If it was yours, ask the operator to look into authorization nonce ${nonce}`);
         }
         throw await refuse(bound ? "The payment does not match the current terms" : "The payment nonce was not made from these terms and your retrieval nonce");
       }
@@ -289,7 +289,7 @@ export class PaymentGate {
       if (!spent && authorization.validBefore <= BigInt(Math.floor(Date.now() / 1000))) throw await refuse("The authorization has expired");
       if (!spent && balance < authorization.value) throw await refuse("The payer does not hold enough USDG");
       const from = spent ? await this.#spentIn(payer, nonce, head) : head;
-      if (from === null) throw new CanonError("PAYMENT_HELD", `This payment was used or cancelled too long ago to be served now. Ask the operator to look into authorization nonce ${nonce}`);
+      if (from === null) throw new KyroError("PAYMENT_HELD", `This payment was used or cancelled too long ago to be served now. Ask the operator to look into authorization nonce ${nonce}`);
       const created = await this.store.claimPayment(
         {
           payer, authorizationNonce: nonce, authorizationKey, signatureHash, requestHash: input.requestHash, retrievalHash,
@@ -309,15 +309,15 @@ export class PaymentGate {
       }
       if (created) return this.#admitted(this.#hold(created, payload, lease), false, true);
       row = await this.store.findPayment({ authorizationKey });
-      if (!row) throw new CanonError("PAYMENT_IN_PROGRESS", "This payment is being processed; retry shortly");
+      if (!row) throw new KyroError("PAYMENT_IN_PROGRESS", "This payment is being processed; retry shortly");
     }
 
     // The payer, nonce and signature are public once settled. Only the retrieval nonce proves who is asking.
     const matches = [same(row.signatureHash, signatureHash), same(row.retrievalHash, retrievalHash)];
-    if (matches.includes(false)) throw new CanonError("PAYMENT_MISMATCH", "This payment was made for a different request or with a different retrieval nonce");
+    if (matches.includes(false)) throw new KyroError("PAYMENT_MISMATCH", "This payment was made for a different request or with a different retrieval nonce");
     if (!isOpen(row)) return { row, payload, lease, standing: null, release: async () => {} };
     const held = await this.store.lease(row.id, lease);
-    if (!held) throw new CanonError("PAYMENT_IN_PROGRESS", "This payment is being processed; retry shortly with the same payment");
+    if (!held) throw new KyroError("PAYMENT_IN_PROGRESS", "This payment is being processed; retry shortly with the same payment");
     const session = this.#hold(held, payload, lease);
     const isBound = await this.binding().then((binding) => paymentNonce(binding, retrievalNonce) === nonce).catch(async (error) => {
       await session.release();
@@ -332,15 +332,15 @@ export class PaymentGate {
     try {
       session.standing = (await this.decider.register(registration(row), isBound)) ?? (await this.#registerLate(row));
     } catch (error) {
-      if (!seenBefore && error instanceof CanonError && error.code === "PAYMENT_MISMATCH") await this.store.withdrawClaim(row.id, session.lease);
+      if (!seenBefore && error instanceof KyroError && error.code === "PAYMENT_MISMATCH") await this.store.withdrawClaim(row.id, session.lease);
       await session.release();
       throw error;
     }
     if (!session.standing) {
       await session.release();
-      // CANON stopped just after it first saw this payment. No facilitator was shown it, so it is very likely to expire,
+      // Kyro stopped just after it first saw this payment. No facilitator was shown it, so it is very likely to expire,
       // but whoever holds it can still submit it. Once that is final, it is registered late.
-      throw new CanonError("PAYMENT_HELD", `KYRO stopped before this payment was registered, so it cannot be processed now. If it is taken, the operator can look it up by its authorization nonce, ${row.authorizationNonce}`);
+      throw new KyroError("PAYMENT_HELD", `Kyro stopped before this payment was registered, so it cannot be processed now. If it is taken, the operator can look it up by its authorization nonce, ${row.authorizationNonce}`);
     }
     if (session.standing.held) {
       await session.release();
@@ -360,7 +360,7 @@ export class PaymentGate {
   }
 
   /**
-   * For a payment that CANON claimed and then never registered, because it stopped in between. If the checker finds
+   * For a payment that Kyro claimed and then never registered, because it stopped in between. If the checker finds
    * that it was taken, the witness gets a record of it, which operators have to release. Null if there is no proof now.
    */
   async #registerLate(row: PaymentRow): Promise<Standing | null> {
@@ -408,7 +408,7 @@ export class PaymentGate {
   }
 
   /**
-   * Has the facilitator check the signature and balance. CANON has not asked for a charge at this point, but whoever has
+   * Has the facilitator check the signature and balance. Kyro has not asked for a charge at this point, but whoever has
    * seen an authorization can submit it. So whatever the answer, the payment stays on record until it cannot be spent.
    */
   async #verified(held: HeldPayment, seenBefore: boolean): Promise<HeldPayment> {
@@ -425,14 +425,14 @@ export class PaymentGate {
     } catch (error) {
       await held.release();
       this.log.warn({ err: error }, "facilitator verify failed");
-      throw new CanonError("UPSTREAM_UNAVAILABLE", "The x402 facilitator could not verify the payment", { cause: error });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", "The x402 facilitator could not verify the payment", { cause: error });
     }
     await held.release();
     // Not a request for another payment: the facilitator has seen this one, and could still submit it.
-    throw new CanonError("PAYMENT_ERROR", `The x402 facilitator did not accept the payment: ${reason}`);
+    throw new KyroError("PAYMENT_ERROR", `The x402 facilitator did not accept the payment: ${reason}`);
   }
 
-  /** The block in which an authorization was used or cancelled before CANON first saw it. Null if that is too long ago. */
+  /** The block in which an authorization was used or cancelled before Kyro first saw it. Null if that is too long ago. */
   async #spentIn(authorizer: Address, nonce: Hex, head: bigint): Promise<bigint | null> {
     const { client } = this.chain;
     for (let to = head; to >= 0n && head - to < MAX_LOOKBACK; to -= LOG_WINDOW) {
@@ -452,7 +452,7 @@ export class PaymentGate {
   async stateOf(payment: unknown, isPayer: (row: PaymentRow) => boolean, look: boolean): Promise<PaymentState> {
     const parsed = authorizationSchema.safeParse((payment as PaymentPayload | null)?.payload);
     const unknown = { status: "may_be_charged", transactionHash: null, retry: true, mayPayAgain: false } as const;
-    if (!parsed.success) return { ...unknown, authorizationNonce: null, validBefore: null, because: "KYRO cannot read this payment and tell which one it is" };
+    if (!parsed.success) return { ...unknown, authorizationNonce: null, validBefore: null, because: "Kyro cannot read this payment and tell which one it is" };
     const { nonce, validBefore } = parsed.data.authorization;
     const about = { authorizationNonce: nonce, validBefore: validBefore < 10n ** 11n ? new Date(Number(validBefore) * 1000).toISOString() : null };
     if (!look) return { ...unknown, ...about, because: "It was not checked what became of this payment" };
@@ -476,7 +476,7 @@ export class PaymentGate {
       await this.chain.assertChain();
       // In this order, so that a block finalized meanwhile cannot hide a transfer.
       const finalized = await this.#finalized();
-      if (await this.#isSpent({ asset: this.config.chain.usdg, payer, authorizationNonce: nonce })) return { because: "This payment was already used or cancelled, and KYRO has no record of what for" };
+      if (await this.#isSpent({ asset: this.config.chain.usdg, payer, authorizationNonce: nonce })) return { because: "This payment was already used or cancelled, and Kyro has no record of what for" };
       return finalized.timestamp >= validBefore ? never : { status: "not_submitted", mayPayAgain: true };
     }
     if (!same(row.signatureHash, signatureHash) || !isPayer(row)) return { because: "This request does not prove that it comes from the payer. That takes exactly the request, the payment and the retrieval nonce of the first time" };
@@ -512,13 +512,13 @@ export class PaymentGate {
     return rpc(this.chain.client.readContract({ address: row.asset as Address, abi: usdgAbi, functionName: "authorizationState", args: [row.payer as Address, row.authorizationNonce as Hex] }));
   }
 
-  #notCollecting({ validBefore }: PaymentRow): CanonError {
-    return new CanonError("PAYMENT_ERROR", `Payments are turned off, so KYRO is not collecting this one. Repeat the request without a payment for a free answer. If this payment is still taken before ${new Date(validBefore * 1000).toISOString()}, a retry with it delivers the response`);
+  #notCollecting({ validBefore }: PaymentRow): KyroError {
+    return new KyroError("PAYMENT_ERROR", `Payments are turned off, so Kyro is not collecting this one. Repeat the request without a payment for a free answer. If this payment is still taken before ${new Date(validBefore * 1000).toISOString()}, a retry with it delivers the response`);
   }
 
   /** The error for a payment that will never happen. This is the only case in which signing a new one is right. */
-  async voided(row: PaymentRow, input: PaidRequest): Promise<PaymentRequiredError | CanonError> {
-    if (!this.enforced) return new CanonError("INVALID_REQUEST", `This payment was not taken: ${row.failureReason}. Payments are now turned off, so repeat the request without one`);
+  async voided(row: PaymentRow, input: PaidRequest): Promise<PaymentRequiredError | KyroError> {
+    if (!this.enforced) return new KyroError("INVALID_REQUEST", `This payment was not taken: ${row.failureReason}. Payments are now turned off, so repeat the request without one`);
     return this.#demand({ ...input, units: input.units || BigInt(row.amountUnits) }, `This payment was not taken: ${row.failureReason}. Sign a new one`);
   }
 
@@ -556,16 +556,16 @@ export class PaymentGate {
         outcome = await this.#wait(row, hint);
       }
     } catch (error) {
-      if (!(error instanceof CanonError) || error.code === "PAYMENT_ERROR") throw error;
-      throw new CanonError("PAYMENT_ERROR", "Settlement could not be confirmed onchain yet", { cause: error });
+      if (!(error instanceof KyroError) || error.code === "PAYMENT_ERROR") throw error;
+      throw new KyroError("PAYMENT_ERROR", "Settlement could not be confirmed onchain yet", { cause: error });
     }
     const resolved = await this.#apply(row, outcome);
     if (resolved) return resolved;
     if (outcome.status === "doomed")
-      throw new CanonError("PAYMENT_ERROR", `It looks as if ${outcome.reason}. This is certain only once the chain has finalized it, which can take 20 minutes or more. A retry with the same payment then says so, or delivers the response if the payment did arrive`);
+      throw new KyroError("PAYMENT_ERROR", `It looks as if ${outcome.reason}. This is certain only once the chain has finalized it, which can take 20 minutes or more. A retry with the same payment then says so, or delivers the response if the payment did arrive`);
     if (outcome.status === "void") throw heldError(row);
-    if (outcome.status === "confirming") throw new CanonError("PAYMENT_ERROR", "The payment is waiting for confirmations");
-    throw new CanonError("PAYMENT_ERROR", `The payment has not settled yet${reason && ` (${reason})`}`);
+    if (outcome.status === "confirming") throw new KyroError("PAYMENT_ERROR", "The payment is waiting for confirmations");
+    throw new KyroError("PAYMENT_ERROR", `The payment has not settled yet${reason && ` (${reason})`}`);
   }
 
   async #apply(row: PaymentRow, outcome: Outcome): Promise<PaymentRow | null> {
@@ -584,7 +584,7 @@ export class PaymentGate {
     }
     if (outcome.status === "otherwise") {
       const { status: _, reason, ...transfer } = outcome;
-      this.log.error({ payment: row.id, was: row.status, agreed: row.amountUnits, ...transfer }, "an authorization sent KYRO another amount than was agreed. Nothing is delivered or decided, and people have to look at it");
+      this.log.error({ payment: row.id, was: row.status, agreed: row.amountUnits, ...transfer }, "an authorization sent Kyro another amount than was agreed. Nothing is delivered or decided, and people have to look at it");
       return this.store.markPaidOtherwise(row.id, transfer, reason);
     }
     if (outcome.status !== "paid") return null;
@@ -600,8 +600,8 @@ export class PaymentGate {
       if (outcome.status === "paid" && outcome.transactionHash === row.transactionHash) return row;
       return await this.store.unsettle(row.id);
     } catch (error) {
-      if (!(error instanceof CanonError)) throw error;
-      throw new CanonError("PAYMENT_ERROR", "The payment could not be checked onchain", { cause: error });
+      if (!(error instanceof KyroError)) throw error;
+      throw new KyroError("PAYMENT_ERROR", "The payment could not be checked onchain", { cause: error });
     }
   }
 

@@ -1,11 +1,11 @@
-import { assertPublicHttpsUrl, randomNonce } from "@canon/core";
+import { assertPublicHttpsUrl, randomNonce } from "@kyro/core";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { startFacilitator } from "../facilitator.js";
 import { type Chain, key, startApi, startChain } from "../harness.js";
 import { WALLET, authorize, post, present } from "./client.js";
 
-// Attacks from the security review that CANON already withstood.
+// Attacks from the security review that Kyro already withstood.
 let chain: Chain;
 beforeAll(async () => void (chain = await startChain()), 60_000);
 afterAll(() => chain?.stop());
@@ -22,10 +22,10 @@ it("refuses every way of writing an internal address", () => {
 it("never repeats a retrieval nonce in an MCP error", async () => {
   const api = await startApi({ RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_PRIVATE_KEY: key(4) });
   const secret = randomNonce();
-  const _meta = { "canon/retrieval-nonce": secret, "x402/payment": { x402Version: 2, payload: { signature: "0x12" } } };
+  const _meta = { "kyro/retrieval-nonce": secret, "x402/payment": { x402Version: 2, payload: { signature: "0x12" } } };
   const calls = [
     { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "nope", arguments: {}, _meta } },
-    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "canon_wallet_state", arguments: { address: 1 }, _meta } },
+    { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kyro_wallet_state", arguments: { address: 1 }, _meta } },
     { jsonrpc: "2.0", id: 1, method: "bad", params: { _meta } },
     { jsonrpc: "2.0", id: {}, method: "tools/call", params: { _meta } },
   ];

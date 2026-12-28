@@ -1,21 +1,28 @@
 "use client";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
-const TOKEN = /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?/g;
+export type Lang = "json" | "ts" | "sh";
+/** One group for each colour: comment, string (with the colon after a JSON key), word, number. */
+const TOKENS: Record<Lang, RegExp> = {
+  json: /(\/\/.*)|("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?)/g,
+  ts: /(\/\/.*)|("(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`)()|\b(import|from|const|let|new|await|async|if|else|for|while|throw|return|break|null|true|false|process|undefined)\b|(\b\d[\d_]*n?\b)/g,
+  sh: /((?:^|(?<=\s))#.*)|("(?:\\.|[^"\\])*"|'[^']*')()|(?:^|(?<=[\s(|]))(curl|claude|export|node|pnpm|npx|jq)\b|((?<=\s)--?[A-Za-z][\w-]*)/gm,
+};
 
-function highlight(json: string) {
-  const parts = [];
+function highlight(text: string, lang: Lang): ReactNode[] {
+  const parts: ReactNode[] = [];
   let last = 0;
-  for (const match of json.matchAll(TOKEN)) {
-    parts.push(json.slice(last, match.index));
-    const [text, quoted, colon] = match;
-    parts.push(<span key={match.index} className={colon ? "k" : quoted ? "s" : "n"}>{text}</span>);
-    last = match.index + text.length;
+  for (const match of text.matchAll(TOKENS[lang])) {
+    const [whole, comment, quoted, colon, word] = match;
+    parts.push(text.slice(last, match.index));
+    parts.push(<span key={match.index} className={comment ? "c" : quoted ? (colon ? "k" : "s") : word ? "w" : "n"}>{whole}</span>);
+    last = match.index + whole.length;
   }
-  return [...parts, json.slice(last)];
+  return [...parts, text.slice(last)];
 }
 
-export function Code({ text, json = false, label = "code" }: { text: string; json?: boolean; label?: string }) {
+/** Dark for what is to be run or built, light for what an API answered. The button has a line of its own, so it covers nothing. */
+export function Code({ text, lang, light = false, label = "code" }: { text: string; lang: Lang; light?: boolean; label?: string }) {
   const [state, setState] = useState("Copy");
   const copy = async () => {
     try {
@@ -27,10 +34,10 @@ export function Code({ text, json = false, label = "code" }: { text: string; jso
     setTimeout(() => setState("Copy"), 1600);
   };
   return (
-    <div className={json ? "code light" : "code"}>
-      <button type="button" className="copy" onClick={copy} aria-label={`Copy ${label}`} aria-live="polite">{state}</button>
+    <div className={light ? "code light" : "code"}>
+      <div className="bar"><span>{label}</span><button type="button" className="copy" onClick={copy} aria-label={`Copy ${label}`} aria-live="polite">{state}</button></div>
       {/* Focusable, so keyboard users can scroll it. */}
-      <pre tabIndex={0}>{json && text.length < 200_000 ? highlight(text) : text}</pre>
+      <pre tabIndex={0}>{text.length < 200_000 ? highlight(text, lang) : text}</pre>
     </div>
   );
 }

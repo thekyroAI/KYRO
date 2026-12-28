@@ -6,7 +6,7 @@ import { createCheckerServer } from "../src/server.js";
 
 const key = `0x${"1".repeat(64)}`;
 const base: Record<string, string> = {
-  NODE_ENV: "test", CHECKER_TOKEN: "t".repeat(32), WITNESS_CHECKER_URL: "postgres://checker@w.test/canon", OPERATOR_LIST: `1:${key}`,
+  NODE_ENV: "test", CHECKER_TOKEN: "t".repeat(32), WITNESS_CHECKER_URL: "postgres://checker@w.test/kyro", OPERATOR_LIST: `1:${key}`,
   CHECKER_RPC_URL: "https://one.test", CHECKER_RPC_URL_SECOND: "https://two.test", RESPONSE_SIGNER: `0x${"Ab".repeat(20)}`, CHECKER_PRIVATE_KEY: key,
 };
 const { CHECKER_PRIVATE_KEY: _, ...withoutKey } = base;
@@ -25,6 +25,13 @@ describe("the settings of the payment checker", () => {
     ["CHECKER_PORT", "http"], ["X402_CONFIRMATIONS", "0"], ["CHECKER_PRIVATE_KEY", "0x12"], ["CHECKER_PRIVATE_KEY", undefined], ["CHECKER_SIGNER_URL", "https://signer.test"],
   ])("refuses %s=%s", (name, value) => {
     expect(() => loadSettings({ ...base, [name]: value })).toThrow(new RegExp(name));
+  });
+
+  it("does not run where nobody has reviewed the code of USDG, or with a provider of another chain", () => {
+    expect(() => loadSettings({ ...base, CHAIN_ID: "46630", USDG_ADDRESS: `0x${"12".repeat(20)}` })).toThrow(/CHAIN_ID: nobody has reviewed the code of USDG on Robinhood Chain Testnet/);
+    expect(() => loadSettings({ ...base, CHAIN_ID: "31337", USDG_ADDRESS: `0x${"12".repeat(20)}` })).toThrow(/CHAIN_ID: nobody has reviewed/);
+    for (const name of ["CHECKER_RPC_URL", "CHECKER_RPC_URL_SECOND"]) expect(() => loadSettings({ ...base, [name]: "https://rpc.testnet.chain.robinhood.com" }), name).toThrow(new RegExp(`${name}: this belongs to Robinhood Chain Testnet`));
+    expect(loadSettings(base).chains[0]).toMatchObject({ chainId: 4663, usdg: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168" });
   });
 
   it("refuses in production what would let one program decide alone, and plain http", () => {

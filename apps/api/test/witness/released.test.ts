@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type KeeperClient, type Proposal, type ReleasedEnvelope, canonicalJson, contentHash, journalTypedData, listText, paymentId, randomNonce, readJournal, recoverResponse, sealText, signEnvelope, usdgCode, verifyPaidResponse } from "@canon/core";
+import { type KeeperClient, type Proposal, type ReleasedEnvelope, canonicalJson, contentHash, journalTypedData, listText, paymentId, randomNonce, readJournal, recoverResponse, sealText, signEnvelope, usdgCode, verifyPaidResponse } from "@kyro/core";
 import { type Hex, concat, createWalletClient, http } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
@@ -18,7 +18,7 @@ import { agree, change, operatorEnv, pinOf } from "./operators.js";
 import { type World, createWorld, until } from "./world.js";
 
 const PRICE = 2000n;
-const secretOf = (p: Payment) => p.headers["x-canon-retrieval-nonce"] as Hex;
+const secretOf = (p: Payment) => p.headers["x-kyro-retrieval-nonce"] as Hex;
 
 describe.skipIf(!HAS_CLUSTERS)("a paid response that both keepers have on record", () => {
   let world: World;
@@ -30,8 +30,8 @@ describe.skipIf(!HAS_CLUSTERS)("a paid response that both keepers have on record
     world = await createWorld({ keepers: true });
     wallet = world.refundWallet.toLowerCase() as Hex;
     await world.chain.send("MockUSDG", "MockUSDG", USDG, "mint", [wallet, 1_000_000n]);
-    code = await usdgCode((await import("@canon/core")).createChain({ ...(await import("../../src/config.js")).loadConfig({}).chain, rpcUrl: world.chain.rpcUrl }).client, USDG);
-    folder = mkdtempSync(join(tmpdir(), "canon-operators-"));
+    code = await usdgCode((await import("@kyro/core")).createChain({ ...(await import("../../src/config.js")).loadConfig({}).chain, rpcUrl: world.chain.rpcUrl }).client, USDG);
+    folder = mkdtempSync(join(tmpdir(), "kyro-operators-"));
   }, 120_000);
   beforeEach(async () => void (api = await world.start()), 60_000);
   afterEach(async () => {
@@ -103,7 +103,7 @@ describe.skipIf(!HAS_CLUSTERS)("a paid response that both keepers have on record
     await world.chain.test.mine({ blocks: 3 });
     const typed = JSON.parse(await ok("alice", "refunds", ["prepare", id]));
 
-    // An owner looks without any of CANON's servers but the keepers.
+    // An owner looks without any of Kyro's servers but the keepers.
     const [typedFile, listFile] = [join(folder, "typed.json"), join(folder, "list.json")];
     writeFileSync(typedFile, JSON.stringify(typed));
     writeFileSync(listFile, listText(world.list));
@@ -131,7 +131,7 @@ describe.skipIf(!HAS_CLUSTERS)("a paid response that both keepers have on record
     // Somebody with every right there changes the witness. The commands read its signed history first, so it stops here.
     await refused(/./, "alice", "refunds", ["request", (await row(p)).id]);
     // Suppose that it got past that. The operator's own look at the keepers refuses, and so do the keepers, whoever signs.
-    const config = loadConfig({ ...world.env, NODE_ENV: "test", ORACLE_PRIVATE_KEY: key(2) });
+    const config = loadConfig({ ...world.env, NODE_ENV: "test", ORACLE_PRIVATE_KEY: key(2) }, { localChain: true });
     const { chain } = api.service;
     const statement = (decision: string) => new Refunds(config, chain, api.store, async (text, values) => (await world.witness.sql(text, values, "alice")).map((known: any) => ("decision" in known ? { ...known, decision } : known)) as never,
       { current: world.list, refund: () => null, refunds: [], vaults: [], wallets: [] }, code, { keepers: world.keepers.clients, pin: pinOf(world.list), chains: [chain, chain] }).statement(p.key);
@@ -291,7 +291,7 @@ describe.skipIf(!HAS_CLUSTERS)("a paid response that both keepers have on record
 
   it("a payment that was not made from the payer's secret gets no response, because nobody could ever read it", async () => {
     const p = await world.pay(api);
-    const stranger = { ...p, headers: { ...p.headers, "x-canon-retrieval-nonce": `0x${"12".repeat(32)}` } };
+    const stranger = { ...p, headers: { ...p.headers, "x-kyro-retrieval-nonce": `0x${"12".repeat(32)}` } };
     const answer = await world.ask(api, stranger);
     expect(answer.status).not.toBe(200);
     // A wallet with code of its own signs like any other.

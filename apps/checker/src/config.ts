@@ -1,6 +1,6 @@
-import { loadConfig as loadChain } from "@canon/api/config";
-import { type Pin, parsePin } from "@canon/api/authority";
-import type { ChainConfig } from "@canon/core";
+import { loadConfig as loadChain } from "@kyro/api/config";
+import { type Pin, parsePin } from "@kyro/api/authority";
+import { type ChainConfig, ROBINHOOD_CHAIN_ID, chainName, reviewedUsdgCode, serverOfOther } from "@kyro/core";
 import type { Address, Hex } from "viem";
 
 export interface Settings {
@@ -34,6 +34,7 @@ export function loadSettings(source: Record<string, string | undefined>): Settin
     return value ?? "";
   };
   const production = get("NODE_ENV") === "production";
+  const chainId = Number(get("CHAIN_ID") ?? ROBINHOOD_CHAIN_ID);
   const url = /^https?:\/\/\S+$/;
   const [key, signerUrl] = [get("CHECKER_PRIVATE_KEY"), get("CHECKER_SIGNER_URL")];
   if (!key === !signerUrl) problems.push("CHECKER_SIGNER_URL or CHECKER_PRIVATE_KEY: set exactly one");
@@ -62,8 +63,14 @@ export function loadSettings(source: Record<string, string | undefined>): Settin
     // Together they could decide alone, which is what this program is there to prevent.
     for (const name of ["ORACLE_PRIVATE_KEY", "HISTORY_PRIVATE_KEY", "HISTORY_SIGNER_URL", "X402_FACILITATOR_PRIVATE_KEY", "WITNESS_DATABASE_URL", "DATABASE_URL"]) if (get(name)) problems.push(`${name}: belongs to the API. The checker must not run with its settings`);
   }
+  for (const [i, name] of ["CHECKER_RPC_URL", "CHECKER_RPC_URL_SECOND"].entries()) {
+    const other = serverOfOther(chainId, urls[i] as string);
+    if (other) problems.push(`${name}: this belongs to ${other}, and CHAIN_ID is ${chainId}`);
+  }
+  // Without it every payment would wait for ever. It never means that any code will do.
+  if (!reviewedUsdgCode(chainId)) problems.push(`CHAIN_ID: nobody has reviewed the code of USDG on ${chainName(chainId)}, so this checker could confirm no payment there`);
   if (problems.length || !pin) throw new Error(`Invalid configuration:\n${problems.map((p) => `  ${p}`).join("\n")}`);
-  const { chain } = loadChain({ CHAIN_ID: get("CHAIN_ID"), USDG_ADDRESS: get("USDG_ADDRESS"), HTTP_TIMEOUT_MS: get("HTTP_TIMEOUT_MS") });
+  const { chain } = loadChain({ CHAIN_ID: get("CHAIN_ID"), RPC_URL: urls[0], USDG_ADDRESS: get("USDG_ADDRESS"), HTTP_TIMEOUT_MS: get("HTTP_TIMEOUT_MS") });
   return {
     ...settings, keeperUrls: keepers as [string, string] | null, pin, key: (key as Hex | undefined) ?? null, signer: signerUrl ? { url: signerUrl, token: get("CHECKER_SIGNER_TOKEN") } : null,
     chains: urls.map((rpcUrl) => ({ ...chain, rpcUrl })) as [ChainConfig, ChainConfig],

@@ -1,7 +1,7 @@
 // Refunds, through the real commands, with a mock multisig and USDG stand-in on a local chain. No real multisig has been tested.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { REVIEWED_USDG_CODE, TRANSFER_WITH_AUTHORIZATION, randomNonce, usdgCode } from "@canon/core";
+import { REVIEWED_USDG_CODE, TRANSFER_WITH_AUTHORIZATION, randomNonce, usdgCode } from "@kyro/core";
 import { eq } from "drizzle-orm";
 import { type Hex, concat, createWalletClient, encodeFunctionData, http, pad } from "viem";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -165,7 +165,7 @@ describe.skipIf(!HAS_CLUSTERS)("refunds", () => {
     };
     expect(await attempt({})).toMatch(/No payment/); // Everything before that was in order.
     expect(await attempt({}, code, "nitro/v3.14.0")).toMatch(/disabled outside a local test chain/);
-    const production = { NODE_ENV: "production", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a" };
+    const production = { NODE_ENV: "production", RPC_URL: "https://rpc.example", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a?sslmode=verify-full" };
     expect(await attempt(production)).toMatch(/disabled/);
     expect(await attempt({}, REVIEWED_USDG_CODE)).toMatch(/code of USDG changed/);
     // The real one keeps its payment rules in a second contract, whose address is in its storage.
@@ -243,9 +243,9 @@ describe.skipIf(!HAS_CLUSTERS)("refunds that nobody is owed", () => {
     await world.chain.send("MockUSDG", "MockUSDG", USDG, "transferWithAuthorization", [message.from, to, value, 0n, message.validBefore, nonce, signature]);
   };
   it.each<[string, { payTo?: Hex; asset?: Hex; moved?: [Hex | "vault", bigint] }, RegExp]>([
-    ["went to somebody else's address", { payTo: secrets.vault, moved: [secrets.vault, PRICE] }, /not a vault of KYRO/],
+    ["went to somebody else's address", { payTo: secrets.vault, moved: [secrets.vault, PRICE] }, /not a vault of Kyro/],
     ["was never made", {}, /No finalized block has this payment/],
-    ["was made to somebody else, although the record names the vault", { moved: [secrets.vault, PRICE] }, /not a vault of KYRO/],
+    ["was made to somebody else, although the record names the vault", { moved: [secrets.vault, PRICE] }, /not a vault of Kyro/],
     ["was smaller than the record says", { moved: ["vault", 1n] }, /says something else than the witness and the chain|your own look gives something else/],
     ["was larger than the record says", { moved: ["vault", PRICE + 1n] }, /says something else than the witness and the chain|your own look gives something else/],
     ["was made in another token", { asset: accounts.oracle.address }, /not made in/],
@@ -306,9 +306,9 @@ describe.skipIf(!HAS_CLUSTERS)("refunds that nobody is owed", () => {
     // Somebody asks for the same refund from another wallet, with a valid signature.
     const elsewhere = await request(world.sql, "refund", genuine.authorizationKey, { content: `0x${"77".repeat(32)}` });
     expect(await run("bob", "witness", ["approve", elsewhere])).toMatchObject({ code: 1, output: expect.stringMatching(/your own look gives something else/) });
-    // A vault is CANON's only while the list has it. Old ones stay in there.
-    const knows = (vaults: string[]) => new Refunds(loadConfig({ ...world.env, NODE_ENV: "test", ORACLE_PRIVATE_KEY: key(2) }), api.service.chain, api.store, (text, values) => world.witness.sql(text, values, "alice") as never, { current: { ...world.list, terms: { ...world.list.terms, vaults: vaults.map((v) => v.toLowerCase() as Hex) } }, refund: () => null, refunds: [], vaults: [], wallets: [] }, code).original(genuine.authorizationKey);
-    await expect(knows([accounts.oracle.address])).rejects.toThrow(/not a vault of KYRO/);
+    // A vault is Kyro's only while the list has it. Old ones stay in there.
+    const knows = (vaults: string[]) => new Refunds(loadConfig({ ...world.env, NODE_ENV: "test", ORACLE_PRIVATE_KEY: key(2) }, { localChain: true }), api.service.chain, api.store, (text, values) => world.witness.sql(text, values, "alice") as never, { current: { ...world.list, terms: { ...world.list.terms, vaults: vaults.map((v) => v.toLowerCase() as Hex) } }, refund: () => null, refunds: [], vaults: [], wallets: [] }, code).original(genuine.authorizationKey);
+    await expect(knows([accounts.oracle.address])).rejects.toThrow(/not a vault of Kyro/);
     await expect(knows([accounts.oracle.address, world.chain.vault])).resolves.toMatchObject({ amountUnits: genuine.amountUnits });
     expect(await run("bob", "witness", ["approve", asked])).toMatchObject({ code: 0 });
   }, 60_000);

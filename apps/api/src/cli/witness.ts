@@ -38,7 +38,7 @@
  * one, they print the message to sign on your device, and `operator submit` hands it in. See Operators in the same guide.
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { ZERO_HASH, contentHash, createChain, listProblem, parseList, useEnvironmentProxy } from "@canon/core";
+import { ZERO_HASH, contentHash, createChain, listProblem, parseList, useEnvironmentProxy } from "@kyro/core";
 import pg from "pg";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";

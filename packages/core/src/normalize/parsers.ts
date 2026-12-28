@@ -1,8 +1,8 @@
 import { parse as parseCsvText } from "csv-parse/sync";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-import { exactDecimal } from "../decimal.js";
+import { fixedDecimal } from "../decimal.js";
 import type { Warning } from "../envelope.js";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import { type Cell, type Field, normalizeTable } from "./cells.js";
 
 export interface TableData {
@@ -15,13 +15,13 @@ export interface TableData {
 }
 
 export const parseFailure = (what: string, cause?: unknown) =>
-  new CanonError("PARSE_FAILED", cause instanceof Error ? `${what}: ${cause.message.slice(0, 200)}` : what, { cause });
+  new KyroError("PARSE_FAILED", cause instanceof Error ? `${what}: ${cause.message.slice(0, 200)}` : what, { cause });
 
-/** JSON.parse that turns each number into an exact decimal string, taken from the source text. */
+/** JSON.parse that turns each number into an exact decimal string, taken from the source text with every decimal place. */
 export function parseJsonExact(text: string): Cell {
   const reviver = (_key: string, value: unknown, context?: { source: string }) => {
     if (typeof value !== "number") return value;
-    const exact = context && exactDecimal(context.source);
+    const exact = context && fixedDecimal(context.source);
     if (!exact) throw new SyntaxError(`number out of supported range: ${context?.source.slice(0, 40)}`);
     return exact;
   };
@@ -44,13 +44,13 @@ export function parseJsonExact(text: string): Cell {
   }
 }
 
-const isObject = (value: unknown): value is Record<string, Cell> =>
+export const isObject = (value: unknown): value is Record<string, Cell> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Every column costs work for every row. */
 const MAX_FIELDS = 500;
 
-function toTable(items: Cell[], recordPath: string | null, limit: number): TableData {
+export function toTable(items: Cell[], recordPath: string | null, limit: number): TableData {
   const rows = items.slice(0, limit);
   const objects = rows.map((item) => (isObject(item) ? item : { value: item }));
   const columns = [...new Set(objects.flatMap((row) => Object.keys(row)))];
@@ -62,12 +62,12 @@ function toTable(items: Cell[], recordPath: string | null, limit: number): Table
   return { recordPath, recordCount: items.length, returnedCount: rows.length, ...table };
 }
 
-function atPath(root: Cell, path: string): Cell {
+export function atPath(root: Cell, path: string): Cell {
   let current: Cell = root;
   for (const key of path.split(".")) {
     if (Array.isArray(current) && /^\d+$/.test(key)) current = current[Number(key)] ?? null;
     else if (isObject(current) && Object.hasOwn(current, key)) current = current[key] ?? null;
-    else throw new CanonError("INVALID_REQUEST", `recordPath "${path}" does not exist in the document`);
+    else throw new KyroError("INVALID_REQUEST", `recordPath "${path}" does not exist in the document`);
   }
   return current;
 }
@@ -226,7 +226,7 @@ function plainText(value: Cell | undefined): string | null {
   return text || null;
 }
 
-function feedTime(value: Cell | undefined): string | null {
+export function feedTime(value: Cell | undefined): string | null {
   const text = textOf(value);
   // Without a zone the instant is unknown, and Date would silently assume the server's own.
   if (!text || !/(Z|UT|UTC|GMT|[ECMP][SD]T|[+-]\d\d:?\d\d)$/i.test(text)) return null;

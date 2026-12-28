@@ -1,5 +1,5 @@
 import { type AddressInfo, connect, createServer } from "node:net";
-import { merkleRoot, randomNonce } from "@canon/core";
+import { merkleRoot, randomNonce } from "@kyro/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { leafOf } from "../../src/checkpoints.js";
 import { type LeafRow, type Store, openStore } from "../../src/db/store.js";

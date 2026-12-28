@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
 import { z } from "zod";
 import type { Checker } from "./checker.js";
-import type { ReleaseRequest } from "@canon/api/release";
+import type { ReleaseRequest } from "@kyro/api/release";
 
 /** Larger than any response that the API makes. */
 const MAX_BODY = 80 * 1024 * 1024;

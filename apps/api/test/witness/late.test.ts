@@ -1,5 +1,5 @@
-// M-2b: a payment that was taken, although CANON stopped before the witness knew of it. Real API, chain and Postgres.
-import { type Verdict, claimOf, createChain, judge } from "@canon/core";
+// M-2b: a payment that was taken, although Kyro stopped before the witness knew of it. Real API, chain and Postgres.
+import { type Verdict, claimOf, createChain, judge } from "@kyro/core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../../src/config.js";
 import type { PaymentRow } from "../../src/db/store.js";
@@ -64,7 +64,7 @@ describe.skipIf(!HAS_CLUSTERS)("M-2b: late payment registration", () => {
       await world.chain.test.revert({ id });
     }
   };
-  /** CANON stops between its own record of a payment and the witness's. */
+  /** Kyro stops between its own record of a payment and the witness's. */
   const unregistered = async (api: Api) => {
     const p = await world.pay(api);
     stopBeforeRegistering(api, p.key);

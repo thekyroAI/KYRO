@@ -1,4 +1,4 @@
-import { type Agreed, type Approval, type Archive, type Freeze, type Journal, type KeeperClient, MAX_APPROVAL_SECONDS, type OperatorList, type PublishedList, type RefundRecord, type Statement, approvalProblem, approvalTypedData, canonicalJson, contentHash, isActive, journalTypedData, listText, randomNonce, readJournal, readRegister, signerOf } from "@canon/core";
+import { type Agreed, type Approval, type Archive, type Freeze, type Journal, type KeeperClient, MAX_APPROVAL_SECONDS, type OperatorList, type PublishedList, type RefundRecord, type Statement, approvalProblem, approvalTypedData, canonicalJson, contentHash, isActive, journalTypedData, listText, randomNonce, readJournal, readRegister, signerOf } from "@kyro/core";
 import type { Hex } from "viem";
 import type { SignedEntry } from "./authority.js";
 import type { Store, WitnessEntry } from "./db/store.js";
@@ -112,7 +112,7 @@ export async function makeArchive(list: Pick<OperatorList, "deployment" | "chain
   const order = (values: Iterable<string>) => [...new Set(values)].sort((a, b) => (a < b ? -1 : 1));
   return {
     archive: {
-      format: "CANON archive/1", deployment: list.deployment, chainId: list.chainId, responses: order(rows.map(({ signature }) => contentHash(signature))) as Hex[], signers: order(rows.map(({ signer }) => signer.toLowerCase())),
+      format: "KYRO archive/1", deployment: list.deployment, chainId: list.chainId, responses: order(rows.map(({ signature }) => contentHash(signature))) as Hex[], signers: order(rows.map(({ signer }) => signer.toLowerCase())),
       decisions: [...decided].sort(([a], [b]) => (a < b ? -1 : 1)),
     }, notes,
   };

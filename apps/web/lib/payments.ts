@@ -11,7 +11,9 @@ export interface Saved {
   onlyHere?: boolean;
 }
 
-const PREFIX = "canon:payment:";
+const PREFIX = "kyro:payment:";
+/** What the entries were called before the technical names were changed. */
+const OLD_PREFIX = "canon:payment:";
 const keyOf = ({ payment }: Saved) => PREFIX + payment.retrievalNonce;
 
 /**
@@ -31,6 +33,22 @@ export class UnresolvedPayments {
       this.#here.delete(keyOf(saved));
     } catch {
       this.#here.set(keyOf(saved), { ...entry, onlyHere: true });
+    }
+  }
+
+  /** Takes over entries under the old name. Each is written under the new one before the old one is removed. */
+  adopt(): void {
+    try {
+      const storage = this.storage();
+      const keys = Array.from({ length: storage?.length ?? 0 }, (_, i) => storage?.key(i)).filter((key) => key?.startsWith(OLD_PREFIX)) as string[];
+      for (const key of keys) {
+        const saved = read(storage?.getItem(key) ?? null);
+        if (!saved) continue;
+        this.keep(saved);
+        if (storage?.getItem(keyOf(saved))) storage.removeItem(key);
+      }
+    } catch {
+      // Storage is off. The old entries stay as they are.
     }
   }
 

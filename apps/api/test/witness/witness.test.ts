@@ -6,7 +6,7 @@ import { GENESIS, type Registration, Witness, WITNESS_VERSION, localSigner, next
 import { spawnCli } from "./cli.js";
 import { HAS_CLUSTERS, Server, installWitness } from "./cluster.js";
 import { startProxy } from "./proxy.js";
-import type { OperatorList } from "@canon/core";
+import type { OperatorList } from "@kyro/core";
 import { agree as together, approve as signed, historyKey, operatorEnv, pinOf, request, start } from "./operators.js";
 import { h, standInClient, PARTIES, tx } from "./stand-in.js";
 import { rawApi } from "./v1.js";

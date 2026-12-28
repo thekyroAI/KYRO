@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { type OperatorList, listText } from "@canon/core";
+import { type OperatorList, listText } from "@kyro/core";
 import pg from "pg";
 import { hashTypedData } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -410,7 +410,7 @@ describe.skipIf(!HAS_CLUSTERS)("the signed history", () => {
     await expect((async () => {
       const { historyKey: _, ...without } = terms;
       const session = await openSession(query, pinOf(list));
-      const { listProblem } = await import("@canon/core");
+      const { listProblem } = await import("@kyro/core");
       return listProblem({ ...list, version: 3, previous: pinOf(list).hash, terms: without }, session.list, "list", now());
     })()).resolves.toMatch(/has to go on signing/);
   }, 60_000);
@@ -559,8 +559,8 @@ describe.skipIf(!HAS_CLUSTERS)("the signed history", () => {
 
 const production = {
   KEEPER_URLS: "https://one.example.net,https://two.example.org", CHECKER_URL: "https://checker.example.net", CHECKER_TOKEN: "t".repeat(32), FREE_SIGNER_PRIVATE_KEY: `0x${"4".repeat(64)}`,
-  NODE_ENV: "production", ORACLE_PRIVATE_KEY: `0x${"2".repeat(64)}`, PUBLIC_API_URL: "https://api.example.com", X402_ENFORCE: "true", X402_PAY_TO: `0x${"5".repeat(40)}`, X402_FACILITATOR_URL: "https://facilitator.example.com",
-  DATABASE_URL: "postgres://api@db.example.com/canon", WITNESS_DATABASE_URL: "postgres://api@witness.example.org/canon", OPERATOR_LIST: `1:0x${"1".repeat(64)}`,
+  NODE_ENV: "production", CHAIN_ID: "4663", RPC_URL: "https://rpc.example.com", ORACLE_PRIVATE_KEY: `0x${"2".repeat(64)}`, PUBLIC_API_URL: "https://api.example.com", X402_ENFORCE: "true", X402_PAY_TO: `0x${"5".repeat(40)}`, X402_FACILITATOR_URL: "https://facilitator.example.com",
+  DATABASE_URL: "postgres://api@db.example.com/kyro?sslmode=verify-full", WITNESS_DATABASE_URL: "postgres://api@witness.example.org/kyro?sslmode=verify-full", OPERATOR_LIST: `1:0x${"1".repeat(64)}`,
 };
 it("production has no key for the history of its own, and needs a service that does", () => {
   const own = `0x${"3".repeat(64)}`;
@@ -576,7 +576,7 @@ it("production has no key for the history of its own, and needs a service that d
   expect(() => loadConfig({ NODE_ENV: "test", HISTORY_PRIVATE_KEY: own, ORACLE_PRIVATE_KEY: own })).toThrow(/a key of its own/);
 });
 
-it("nothing that CANON says calls a signature of the API a proof that somebody paid", () => {
+it("nothing that Kyro says calls a signature of the API a proof that somebody paid", () => {
   const source = new URL("../../src/", import.meta.url);
   for (const file of readdirSync(source, { recursive: true }) as string[])
     if (file.endsWith(".ts"))

@@ -1,4 +1,4 @@
-import { verifyCanonicalEnvelope } from "@canon/core";
+import { verifyCanonicalEnvelope } from "@kyro/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { type Address, encodeFunctionData, erc20Abi, maxUint256 } from "viem";
@@ -61,10 +61,13 @@ describe("dex", () => {
     expect(v2).toMatchObject({ venue: "uniswap-v2", price: { decimal: "250" }, reserves: { token: { decimal: "2" }, pair: { decimal: "500" } } });
     expect(v3).toMatchObject({ venue: "uniswap-v3", feePips: 3000, activeLiquidity: "999", reserves: { pair: { decimal: "700" } } });
     expect(Math.abs(Number(v3.price.decimal) - 256)).toBeLessThan(1e-9);
-    expect(body.data.venues).toEqual([{ venue: "uniswap-v2", status: "ok", poolCount: 1 }, { venue: "uniswap-v3", status: "ok", poolCount: 2 }, { venue: "uniswap-v4", status: "no_pool", poolCount: 0 }, { venue: "aero", status: "ok", poolCount: 2 }, { venue: "ramses", status: "ok", poolCount: 5 }]);
+    expect(body.data.venues).toEqual([{ venue: "uniswap-v2", status: "ok", poolCount: 1 }, { venue: "uniswap-v3", status: "ok", poolCount: 2 }, { venue: "uniswap-v4", status: "no_pool", poolCount: 0 }, { venue: "aero", status: "ok", poolCount: 2 }, { venue: "ramses", status: "ok", poolCount: 6 }]);
     expect(empty).toMatchObject({ venue: "uniswap-v3", feePips: 10_000, activeLiquidity: "0", price: null });
     expect(body.data.reference.venue).toBe("uniswap-v3");
-    expect(body.validation).toMatchObject({ status: "passed", checks: expect.arrayContaining(["reference_pools_agree"]) });
+    expect(body.validation).toMatchObject({ status: "passed", checks: expect.arrayContaining(["reference_pools_agree", "pool_tokens_match", "reference_agrees_with_oracle"]) });
+    expect(body.data.oracle).toMatchObject({ price: { decimal: "250.12345678" }, deviationBps: expect.any(Number) });
+    // Every pool once, although every exchange here has a pool for this pair.
+    expect(new Set(body.data.pools.map((p: any) => p.pool)).size).toBe(body.data.pools.length);
   });
   it("prices Aero Slipstream and volatile pools", async () => {
     const { body } = await get(`/v1/dex/liquidity?token=${stock}&venue=aero`);
@@ -77,13 +80,15 @@ describe("dex", () => {
   it("prices Ramses v3, classic and DLMM pools in either token order", async () => {
     const { body } = await get(`/v1/dex/liquidity?token=${stock}&venue=ramses`);
     await authentic(body);
-    const [v3, classic, dlmm, reversed, empty] = body.data.pools;
+    const [v3, classic, dlmm, reversed, empty, oneSided] = body.data.pools;
     expect(v3).toMatchObject({ venue: "ramses", type: "concentrated", feePips: 900 });
     expect(classic).toMatchObject({ venue: "ramses", type: "constant_product", feePips: 2500, price: { decimal: "250" } });
     expect(dlmm).toMatchObject({ type: "liquidity_book", feePips: 500, reserves: { token: { decimal: "1" }, pair: { decimal: "5" } } });
-    expect(reversed).toMatchObject({ type: "liquidity_book", feePips: 1250, reserves: { token: { decimal: "0" }, pair: { decimal: "6" } } });
+    expect(reversed).toMatchObject({ type: "liquidity_book", feePips: 1250, reserves: { token: { decimal: "0.01" }, pair: { decimal: "6" } } });
     for (const pool of [v3, dlmm, reversed]) expect(Math.abs(Number(pool.price.decimal) - 256)).toBeLessThan(1e-9);
     expect(empty.price).toBeNull();
+    // It stores a price, and holds only one of the two tokens, so nobody can buy at that price.
+    expect(oneSided).toMatchObject({ price: null, reserves: { token: { units: "0" }, pair: { decimal: "7" } } });
   });
   it("reports a venue that is turned off instead of an empty result", async () => {
     const off = await startApi({ RPC_URL: chain.rpcUrl, ...marketEnv, AERO_SLIPSTREAM_FACTORY: "off", AERO_VOLATILE_FACTORY: "off" });
@@ -153,18 +158,18 @@ describe("wallet and transactions", () => {
 describe("api behaviour", () => {
   it("binds a caller's nonce once", async () => {
     const nonce = `0x${"cd".repeat(32)}`;
-    const first = await get("/v1/quote?symbol=AAPL", { "x-canon-nonce": nonce });
+    const first = await get("/v1/quote?symbol=AAPL", { "x-kyro-nonce": nonce });
     expect(first.body.attestation.nonce).toBe(nonce);
-    expect((await get("/v1/quote?symbol=AAPL", { "x-canon-nonce": nonce })).body.error.code).toBe("NONCE_REUSED");
-    expect((await get("/v1/quote?symbol=AAPL", { "x-canon-nonce": "0x1" })).status).toBe(400);
+    expect((await get("/v1/quote?symbol=AAPL", { "x-kyro-nonce": nonce })).body.error.code).toBe("NONCE_REUSED");
+    expect((await get("/v1/quote?symbol=AAPL", { "x-kyro-nonce": "0x1" })).status).toBe(400);
   });
   it("normalizes, verifies and reports receipts", async () => {
     const post = (path: string, body: unknown) => fetch(api.url + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const response = await post("/v1/normalize", { format: "csv", content: "a\n1.10\n" });
     const envelope = (await response.json()) as any;
-    expect(envelope.data.records).toEqual([{ a: "1.1" }]);
+    expect(envelope.data.records).toEqual([{ a: "1.10" }]);
     const report = (await (await post("/v1/verify", { envelope })).json()) as any;
-    expect(report).toMatchObject({ signature: { valid: true }, receiptId: response.headers.get("x-canon-receipt"), paymentReceipt: { status: "not_paid" }, checkpointProof: { status: "not_checkpointed" } });
+    expect(report).toMatchObject({ signature: { valid: true }, receiptId: response.headers.get("x-kyro-receipt"), paymentReceipt: { status: "not_paid" }, checkpointProof: { status: "not_checkpointed" } });
     envelope.data.records[0].a = "2";
     expect((await (await post("/v1/verify", { envelope })).json()) as any).toMatchObject({ signature: { valid: false }, receiptId: null, paymentReceipt: null });
     expect((await post("/v1/normalize", { format: "json", content: "{" })).status).toBe(422);
@@ -193,7 +198,7 @@ describe("api behaviour", () => {
     expect(dex.map((p: any) => [p.name, p.required])).toEqual([["token", true], ["pair", false], ["venue", false]]);
 
     // An ignored argument would mean a signed answer to a question the agent did not ask.
-    const ask = async (args: Record<string, unknown>) => (await client.callTool({ name: "canon_dex_liquidity", arguments: args })) as any;
+    const ask = async (args: Record<string, unknown>) => (await client.callTool({ name: "kyro_dex_liquidity", arguments: args })) as any;
     expect((await ask({ token: stock, quote: weth })).isError).toBe(true);
     const answer = await ask({ token: stock, pair: weth });
     expect(answer.structuredContent.request).toEqual({ token: stock, pair: weth, venue: "all" });
@@ -217,7 +222,7 @@ describe("api behaviour", () => {
     expect((await get("/health")).body).toMatchObject({ status: "ok", payments: "disabled" });
     const spec = (await get("/openapi.json")).body;
     for (const path of ["/v1/normalize", "/v1/quote", "/v1/dex/liquidity", "/v1/wallet/state", "/v1/tx/decode", "/v1/oracle/info", "/v1/stats", "/v1/operators", "/v1/receipts", "/v1/verify", "/health"]) expect(spec.paths).toHaveProperty([path]);
-    expect(await (await fetch(`${api.url}/llms.txt`)).text()).toMatch(/canon_stock_quote/);
+    expect(await (await fetch(`${api.url}/llms.txt`)).text()).toMatch(/kyro_stock_quote/);
     expect((await get("/nope")).body.error.code).toBe("NOT_FOUND");
     expect((await get("/health")).headers.get("x-content-type-options")).toBe("nosniff");
   });
@@ -231,7 +236,7 @@ describe("api behaviour", () => {
     await offline.close();
   });
   it("refuses an RPC for another chain", async () => {
-    const wrong = await startApi({ RPC_URL: chain.rpcUrl, CHAIN_ID: "46630" });
+    const wrong = await startApi({ RPC_URL: chain.rpcUrl, CHAIN_ID: "846630999", USDG_ADDRESS: USDG });
     expect((await fetch(`${wrong.url}/v1/wallet/state?address=${USDG}`)).status).toBe(502);
     await wrong.close();
   });

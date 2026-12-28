@@ -2,7 +2,7 @@
  * Pays for a call with the real USDG contract, on a private local copy of Robinhood Chain, then checkpoints the
  * receipt. Reads mainnet but sends nothing to it: every transaction stays in the local copy.
  */
-import { DEFAULT_EQUITIES, type OperatorList, REVIEWED_USDG_CODE, claimOf, createChain, judge, randomNonce, readDex, useEnvironmentProxy, checkAttestation, verifyCorrection, verifyEnvelopePayment } from "@canon/core";
+import { DEFAULT_EQUITIES, type OperatorList, REVIEWED_USDG_CODE, claimOf, createChain, judge, randomNonce, readDex, useEnvironmentProxy, checkAttestation, verifyCorrection, verifyEnvelopePayment } from "@kyro/core";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { type Address, type Hex, concat, createWalletClient, erc20Abi, http, toEventSelector } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -45,7 +45,7 @@ try {
   await chain.send("MockUSDG", "MockUSDG", USDG, "transferWithAuthorization", [authorization.from, authorization.to, BigInt(authorization.value), BigInt(authorization.validAfter), BigInt(authorization.validBefore), authorization.nonce, signature]);
   await chain.test.revert({ id: before });
   const { payload: payment, retrievalNonce } = await signPayment(required);
-  const headers = { "payment-signature": encodePaymentSignatureHeader(payment), "x-canon-retrieval-nonce": retrievalNonce as string };
+  const headers = { "payment-signature": encodePaymentSignatureHeader(payment), "x-kyro-retrieval-nonce": retrievalNonce as string };
 
   const paid = await fetch(url, { headers });
   const text = await paid.text();
@@ -79,7 +79,7 @@ try {
 
   const retry = await fetch(url, { headers });
   ensure(retry.status === 200 && (await retry.text()) === text, "a retry did not return the same response");
-  const stranger = await fetch(url, { headers: { ...headers, "x-canon-retrieval-nonce": randomNonce() } });
+  const stranger = await fetch(url, { headers: { ...headers, "x-kyro-retrieval-nonce": randomNonce() } });
   const other = await fetch(url.replace("AAPL", "NVDA"), { headers });
   ensure(stranger.status === 403 && other.status === 403, `expected 403 for a wrong nonce and another request, got ${stranger.status} and ${other.status}`);
   ensure((await vaultBalance()) === received, "a retry was charged");
@@ -92,7 +92,7 @@ try {
     const { authorization } = made.payload;
     // A contract wallet's own code judges the signature, so any bytes will do.
     const payload = signature ? { ...made, accepted, payload: { signature: `0x${"11".repeat(70)}`, authorization: { ...authorization, from: signature.from } } } : made;
-    return { authorization: payload.payload.authorization, signature: payload.payload.signature, headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-canon-retrieval-nonce": retrievalNonce as string } };
+    return { authorization: payload.payload.authorization, signature: payload.payload.signature, headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-kyro-retrieval-nonce": retrievalNonce as string } };
   };
   const contractWallet = async (burn: bigint, onlyWhenReal: boolean) => {
     const from = await chain.deploy("Fixtures", "MockWallet", [burn, onlyWhenReal]);
@@ -158,7 +158,7 @@ try {
   await api.service.maintain();
   const checkpoint = await api.service.checkpoints.commit();
   ensure(checkpoint?.leafCount === 5, `expected all 5 paid receipts in the checkpoint, got ${checkpoint?.leafCount}`);
-  const moved = (await (await fetch(`${api.url}/v1/receipts/${served.headers.get("x-canon-receipt")}`)).json()) as { payment: Record<string, unknown>; checkpointProof: { status: string } };
+  const moved = (await (await fetch(`${api.url}/v1/receipts/${served.headers.get("x-kyro-receipt")}`)).json()) as { payment: Record<string, unknown>; checkpointProof: { status: string } };
   ensure(
     moved.payment.status === "paid" && moved.payment.transactionHash === landed && moved.payment.signedTransactionHash === attestation.paymentTransactionHash && moved.checkpointProof.status === "proven" &&
       (await verifyCorrection(movedEnvelope, moved.payment.correction, accounts.oracle.address)).paymentTransactionHash === landed,
@@ -166,7 +166,7 @@ try {
   );
   console.log("ok    Reorganization (R3): a payment that moved after signing is reported with both transactions, and its corrected attestation is valid and in the checkpoint");
   const { receipts } = (await (await fetch(`${api.url}/v1/receipts`)).json()) as { receipts: { id: string }[] };
-  receipts.splice(receipts.findIndex((r) => r.id === served.headers.get("x-canon-receipt")), 1);
+  receipts.splice(receipts.findIndex((r) => r.id === served.headers.get("x-kyro-receipt")), 1);
   const { checkpointProof } = (await (await fetch(`${api.url}/v1/receipts/${receipts[0]!.id}`)).json()) as { checkpointProof: { status: string } };
   ensure(checkpointProof.status === "proven", `verifyReceipt says ${checkpointProof.status}`);
   console.log(`ok    Checkpoint, sent by the oracle signer and proven with verifyReceipt: root ${checkpoint?.root} committed`);

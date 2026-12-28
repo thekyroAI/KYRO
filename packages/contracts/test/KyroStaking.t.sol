@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {TestBase} from "./TestBase.sol";
 import {MockUSDG} from "./MockUSDG.sol";
-import {CanonStaking} from "../src/CanonStaking.sol";
+import {KyroStaking} from "../src/KyroStaking.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
@@ -17,15 +17,15 @@ contract FeeOnTransferToken is MockUSDG {
     }
 }
 
-contract CanonStakingTest is TestBase {
+contract KyroStakingTest is TestBase {
     MockUSDG token;
-    CanonStaking staking;
+    KyroStaking staking;
     address owner = address(0xA11CE);
     address user = address(0xB0B);
 
     function setUp() public {
         token = new MockUSDG();
-        staking = new CanonStaking(owner, IERC20(address(token)), [uint256(100), 1000, 10_000]);
+        staking = new KyroStaking(owner, IERC20(address(token)), [uint256(100), 1000, 10_000]);
         token.mint(user, 100_000);
         vm.prank(user);
         token.approve(address(staking), type(uint256).max);
@@ -62,7 +62,7 @@ contract CanonStakingTest is TestBase {
         staking.stake(1000);
         vm.startPrank(owner);
         staking.setTierThresholds([type(uint256).max - 2, type(uint256).max - 1, type(uint256).max]);
-        vm.expectRevert(abi.encodeWithSelector(CanonStaking.InsufficientStake.selector, 1, 0));
+        vm.expectRevert(abi.encodeWithSelector(KyroStaking.InsufficientStake.selector, 1, 0));
         staking.unstake(1);
         staking.renounceOwnership();
         vm.stopPrank();
@@ -83,20 +83,20 @@ contract CanonStakingTest is TestBase {
     }
 
     function test_constructorValidates() public {
-        vm.expectRevert(CanonStaking.ZeroAddress.selector);
-        new CanonStaking(owner, IERC20(address(0)), [uint256(1), 2, 3]);
-        vm.expectRevert(CanonStaking.ThresholdsNotIncreasing.selector);
-        new CanonStaking(owner, IERC20(address(token)), [uint256(3), 2, 1]);
+        vm.expectRevert(KyroStaking.ZeroAddress.selector);
+        new KyroStaking(owner, IERC20(address(0)), [uint256(1), 2, 3]);
+        vm.expectRevert(KyroStaking.ThresholdsNotIncreasing.selector);
+        new KyroStaking(owner, IERC20(address(token)), [uint256(3), 2, 1]);
     }
 
     function test_invalidAmounts() public {
         vm.startPrank(user);
-        vm.expectRevert(CanonStaking.ZeroAmount.selector);
+        vm.expectRevert(KyroStaking.ZeroAmount.selector);
         staking.stake(0);
-        vm.expectRevert(CanonStaking.ZeroAmount.selector);
+        vm.expectRevert(KyroStaking.ZeroAmount.selector);
         staking.unstake(0);
         staking.stake(10);
-        vm.expectRevert(abi.encodeWithSelector(CanonStaking.InsufficientStake.selector, 11, 10));
+        vm.expectRevert(abi.encodeWithSelector(KyroStaking.InsufficientStake.selector, 11, 10));
         staking.unstake(11);
         vm.stopPrank();
     }
@@ -111,18 +111,18 @@ contract CanonStakingTest is TestBase {
         vm.startPrank(owner);
         staking.setTierThresholds([uint256(1), 2, 3]);
         assertEq(staking.tierForAmount(2), 2);
-        vm.expectRevert(CanonStaking.ThresholdsNotIncreasing.selector);
+        vm.expectRevert(KyroStaking.ThresholdsNotIncreasing.selector);
         staking.setTierThresholds([uint256(0), 2, 3]);
-        vm.expectRevert(CanonStaking.ThresholdsNotIncreasing.selector);
+        vm.expectRevert(KyroStaking.ThresholdsNotIncreasing.selector);
         staking.setTierThresholds([uint256(2), 2, 3]);
-        vm.expectRevert(CanonStaking.ThresholdsNotIncreasing.selector);
+        vm.expectRevert(KyroStaking.ThresholdsNotIncreasing.selector);
         staking.setTierThresholds([uint256(1), 3, 3]);
         vm.stopPrank();
     }
 
     function test_creditsOnlyWhatArrives() public {
         FeeOnTransferToken taxed = new FeeOnTransferToken();
-        CanonStaking pool = new CanonStaking(owner, IERC20(address(taxed)), [uint256(1), 2, 3]);
+        KyroStaking pool = new KyroStaking(owner, IERC20(address(taxed)), [uint256(1), 2, 3]);
         taxed.mint(user, 100);
         vm.startPrank(user);
         taxed.approve(address(pool), 100);

@@ -1,6 +1,6 @@
-import { type Pin, parsePin } from "@canon/api/authority";
-import { loadConfig as loadChain } from "@canon/api/config";
-import type { ChainConfig } from "@canon/core";
+import { type Pin, parsePin } from "@kyro/api/authority";
+import { loadConfig as loadChain } from "@kyro/api/config";
+import { type ChainConfig, ROBINHOOD_CHAIN_ID, serverOfOther } from "@kyro/core";
 import type { Hex } from "viem";
 
 export interface Settings {
@@ -55,6 +55,9 @@ export function loadSettings(source: Record<string, string | undefined>): Settin
   };
   const pin = parsePin(need("OPERATOR_LIST", /^[1-9]\d{0,8}:0x[0-9a-f]{64}$/, "a version and a hash, like 1:0x…"));
   const rpcUrl = need("KEEPER_RPC_URL", url, "a URL");
+  const chainId = Number(get("CHAIN_ID") ?? ROBINHOOD_CHAIN_ID);
+  const other = serverOfOther(chainId, rpcUrl);
+  if (other) problems.push(`KEEPER_RPC_URL: this belongs to ${other}, and CHAIN_ID is ${chainId}`);
   if (production) {
     if (key) problems.push("KEEPER_PRIVATE_KEY: refused in production. The key has to stay in a service of its own: use KEEPER_SIGNER_URL");
     for (const [name, value] of Object.entries({ KEEPER_SIGNER_URL: signerUrl, KEEPER_PEER_URL: settings.peerUrl, KEEPER_RPC_URL: rpcUrl })) if (value && !value.startsWith("https://")) problems.push(`${name}: an https URL is required in production`);
@@ -63,6 +66,6 @@ export function loadSettings(source: Record<string, string | undefined>): Settin
       if (get(name)) problems.push(`${name}: belongs to the API or the checker. A keeper must not run with their settings`);
   }
   if (problems.length || !pin) throw new Error(`Invalid configuration:\n${problems.map((p) => `  ${p}`).join("\n")}`);
-  const { chain } = loadChain({ CHAIN_ID: get("CHAIN_ID"), USDG_ADDRESS: get("USDG_ADDRESS"), HTTP_TIMEOUT_MS: get("HTTP_TIMEOUT_MS") });
+  const { chain } = loadChain({ CHAIN_ID: get("CHAIN_ID"), RPC_URL: rpcUrl, USDG_ADDRESS: get("USDG_ADDRESS"), HTTP_TIMEOUT_MS: get("HTTP_TIMEOUT_MS") });
   return { ...settings, pin, key: (key as Hex | undefined) ?? null, signer: signerUrl ? { url: signerUrl, token: get("KEEPER_SIGNER_TOKEN") } : null, publisherKey: (publisherKey as Hex | undefined) ?? null, chain: { ...chain, rpcUrl } };
 }

@@ -1,13 +1,29 @@
 "use client";
-import { type Stats, ago, short, useApi } from "@/lib/api";
+import { type Info, type Stats, ago, short, useApi } from "@/lib/api";
+import { FREE, NETWORK } from "@/lib/network";
+import { ChainLink } from "./explorer-link";
 
 export function Metrics() {
   const { data, error } = useApi<Stats>("/v1/stats", 10_000);
+  const { data: info } = useApi<Info>("/v1/oracle/info", 60_000);
+  const address = (value: string | null | undefined, none: string) => (value ? <ChainLink kind="address" value={value} chain={info?.chain}><span className="mono">{short(value, 6, 4)}</span></ChainLink> : info ? none : "–");
   // A dash means "not known". Zero is shown only when the API says zero.
   const show = (value: string | undefined) => value ?? "–";
   const checkpoint = data?.checkpoint;
   const vault = data?.feeVault;
   const latest = checkpoint?.latest;
+  if (FREE)
+    return (
+      <div className="wrap">
+        <dl className="identity">
+          <div><dt>Chain</dt><dd>{NETWORK.name}, {NETWORK.chainId}</dd></div>
+          <div><dt>Signed responses</dt><dd>{show(data?.verifiedCalls.toLocaleString("en-US"))}</dd></div>
+          <div><dt>Signer</dt><dd>{address(info?.signer.free, "–")}</dd></div>
+          <div><dt>Access</dt><dd>Free and read-only. Kyro takes no payments yet</dd></div>
+        </dl>
+        {error && <p className="notice bad" role="status" style={{ marginTop: 16 }}>{error.message}. {data ? "Showing the last values received." : ""}</p>}
+      </div>
+    );
   return (
     <div className="wrap">
       <div className="metrics">
@@ -23,6 +39,12 @@ export function Metrics() {
           </div>
         </div>
       </div>
+      <dl className="identity">
+        <div><dt>Chain</dt><dd>{NETWORK.name}{NETWORK.test ? "" : `, ${NETWORK.chainId}`}</dd></div>
+        <div><dt>Signer, paid responses</dt><dd>{address(info?.signer.address, "–")} {info && <span className="muted">{info.signer.authorizedOnchain ? "authorized onchain" : info.signer.authorizedOnchain === false ? "not authorized onchain" : "not checked onchain"}</span>}</dd></div>
+        <div><dt>Signer, free responses</dt><dd>{address(info?.signer.free, "–")}</dd></div>
+        <div><dt>Checkpoint registry</dt><dd>{address(info?.contracts.registry, "Not configured")}</dd></div>
+      </dl>
       {error && <p className="notice bad" role="status" style={{ marginTop: 16 }}>{error.message}. {data ? "Showing the last values received." : ""}</p>}
     </div>
   );

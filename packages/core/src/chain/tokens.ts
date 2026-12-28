@@ -1,6 +1,7 @@
 import { type Address, erc20Abi, hexToString, parseAbi, zeroAddress } from "viem";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import { type ChainContext, optionalRead } from "./config.js";
+import { chainName } from "./networks.js";
 
 export interface TokenInfo {
   address: Address;
@@ -44,6 +45,6 @@ export async function tokenInfo(chain: ChainContext, address: Address): Promise<
 
 export async function requireToken(chain: ChainContext, address: Address): Promise<TokenInfo> {
   const info = await tokenInfo(chain, address);
-  if (!info) throw new CanonError("NOT_FOUND", `${address} is not an ERC-20 token on Robinhood Chain`);
+  if (!info) throw new KyroError("NOT_FOUND", `${address} is not an ERC-20 token on ${chainName(chain.config.chainId)}`);
   return info;
 }

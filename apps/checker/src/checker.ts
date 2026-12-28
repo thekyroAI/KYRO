@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { type Agreed, type ChainContext, type Confirmation, Journal, type KeeperClient, type OperatorList, REVIEWED_USDG_CODE, type RefundRecord, type Reopen, type Statement, type Verdict, attestationSchema, attestationTypedData, canonicalJson, checkAttestation, claimOf, companyOf, contentHash, journalSigner, journalTypedData, judge, openText, paymentId, paymentNonce, proposalHash, randomNonce, refundNonce, rpcLevel, signerOf } from "@canon/core";
-import type { ReleaseAnswer, ReleaseRequest } from "@canon/api/release";
-import { Operators, Past, type Pin, checkOperators, isSigned } from "@canon/api/authority";
-import { type CheckerAnswer, GENESIS, type HistorySigner, PAGE, Proofs, WITNESS_VERSION, chained, entryTypedData, importedBy, isProposed, nextHead, readEntries } from "@canon/api/witness";
+import { type Agreed, type ChainContext, type Confirmation, Journal, type KeeperClient, type OperatorList, type RefundRecord, type Reopen, type Statement, type Verdict, attestationSchema, attestationTypedData, canonicalJson, checkAttestation, claimOf, companyOf, contentHash, journalSigner, journalTypedData, judge, openText, paymentId, paymentNonce, proposalHash, randomNonce, refundNonce, rpcLevel, signerOf, reviewedUsdgCode } from "@kyro/core";
+import type { ReleaseAnswer, ReleaseRequest } from "@kyro/api/release";
+import { Operators, Past, type Pin, checkOperators, isSigned } from "@kyro/api/authority";
+import { type CheckerAnswer, GENESIS, type HistorySigner, PAGE, Proofs, WITNESS_VERSION, chained, entryTypedData, importedBy, isProposed, nextHead, readEntries } from "@kyro/api/witness";
 import type { Client } from "pg";
 import type { Address, Hex } from "viem";
 
@@ -134,7 +134,7 @@ export class Checker {
   async #query(text: string, values: unknown[] = []): Promise<Row[]> {
     this.#connection ??= (async () => {
       const { default: pg } = await import("pg");
-      const client = new pg.Client({ connectionString: this.options.witnessUrl, connectionTimeoutMillis: CALL_MS, query_timeout: QUERY_MS, statement_timeout: CALL_MS, keepAlive: true, application_name: "canon checker" });
+      const client = new pg.Client({ connectionString: this.options.witnessUrl, connectionTimeoutMillis: CALL_MS, query_timeout: QUERY_MS, statement_timeout: CALL_MS, keepAlive: true, application_name: "kyro checker" });
       client.on("error", () => this.#disconnect());
       await client.connect();
       return client;
@@ -350,8 +350,13 @@ export class Checker {
     }
   }
 
+  /** Of the chain that it reads. Null for one where nobody has reviewed it, and then it confirms nothing. */
+  get #reviewed(): Hex | null {
+    return reviewedUsdgCode(this.options.chains[0]?.config.chainId ?? 0);
+  }
+
   #judge = (claim: Parameters<typeof judge>[1], more: { hint?: Hex | undefined; windows?: number } = {}) =>
-    judge(this.options.chains, claim, { confirmations: this.options.confirmations, code: this.options.code ?? REVIEWED_USDG_CODE, vaults: this.#operators.vaults, ...more });
+    judge(this.options.chains, claim, { confirmations: this.options.confirmations, code: this.options.code ?? this.#reviewed, vaults: this.#operators.vaults, ...more });
 
   #claim({ key, terms, validBefore }: Pick<Work, "key" | "terms" | "validBefore">) {
     const claim = claimOf(key, terms, validBefore);
@@ -360,7 +365,7 @@ export class Checker {
 
   /**
    * What the chain shows about a payment, as facts for the witness. The recipient and the amount are those of the transfer
-   * that was made, whatever was registered. Money that went anywhere but to a vault of CANON's paid for nothing.
+   * that was made, whatever was registered. Money that went anywhere but to a vault of Kyro's paid for nothing.
    */
   async #findings(item: Work, hint: Hex | undefined): Promise<{ facts: Record<string, string>; seen: string | null; problem: CheckerAnswer | null }> {
     const { key, facts } = item;
@@ -646,7 +651,7 @@ export class Checker {
   late = ({ key, validBefore, terms }: { key: string; validBefore: number; terms: string }): Promise<CheckerAnswer> => this.#guard(() => this.#alone(key, async () => {
     const claim = this.#claim({ key, terms, validBefore });
     if (!claim) return never("this payment is not of this chain, or not in a token that the operators approved");
-    if (!this.#operators.vaults.includes(claim.payTo as Address)) return never("it went to an address that is not a vault of KYRO's");
+    if (!this.#operators.vaults.includes(claim.payTo as Address)) return never("it went to an address that is not a vault of Kyro's");
     const verdict = await this.#judge(claim);
     if (verdict.is === "waiting" || verdict.is === "unclear") return waits(verdict.why);
     if (verdict.is === "never") return never(`it was never made: ${verdict.reason}`);

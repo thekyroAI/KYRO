@@ -4,7 +4,6 @@ import { normalize, normalizeInput } from "../src/normalize/index.js";
 import { type DocumentOptions, type ParsedDocument, parseToJson } from "../src/normalize/document.js";
 import { normalizeCsv, normalizeFeed, normalizeJson, normalizeXml } from "../src/normalize/parsers.js";
 import { normalizeEdgar } from "../src/normalize/edgar.js";
-import { buildPayload } from "../src/payload.js";
 import { canonicalJson } from "../src/json.js";
 
 const limit = 100;
@@ -15,9 +14,9 @@ describe("csv", () => {
     const out = normalizeCsv(
       '\uFEFFTrade Date,Ticker ,"Closing Price",Change %,Net Income,Active,CIK\r\n2026-01-02, AAPL ,"$1,234.50",1.5%,"(1,200)",TRUE,0000320193\r\n2026-01-03,TSLA,$0.1000000000000000000001,-2%,300,false,0001318605\r\n,,,N/A,,,\r\n', { limit });
     expect(types(out)).toEqual({ trade_date: "date", ticker: "string", closing_price: "decimal", change: "decimal", net_income: "decimal", active: "boolean", cik: "string" });
-    expect(out.records[0]).toEqual({ trade_date: "2026-01-02", ticker: "AAPL", closing_price: "1234.5", change: "1.5", net_income: "-1200", active: true, cik: "0000320193" });
+    expect(out.records[0]).toEqual({ trade_date: "2026-01-02", ticker: "AAPL", closing_price: "1234.50", change: "1.5", net_income: "-1200", active: true, cik: "0000320193" });
     expect(out.records[1]?.closing_price).toBe("0.1000000000000000000001");
-    expect(out.fields[2]).toMatchObject({ originalName: "Closing Price", unit: "USD", scale: 22, nullCount: 1 });
+    expect(out.fields[2]).toMatchObject({ originalName: "Closing Price", unit: "USD", decimals: 22, nullCount: 1, baseUnits: ["12345000000000000000000000", "1000000000000000000001", null] });
     expect(out.fields[3]?.unit).toBe("percent");
   });
   it("leaves ambiguous columns alone and says so", () => {
@@ -44,7 +43,7 @@ describe("json", () => {
   it("keeps digits that a double would drop", () => {
     const out = normalizeJson('{"meta":{"n":1},"data":[{"id":12345678901234567890,"px":0.10,"deep":{"q":1e-7}}]}', { limit });
     expect(out.recordPath).toBe("data");
-    expect(out.records[0]).toEqual({ id: "12345678901234567890", px: "0.1", deep: { q: "0.0000001" } });
+    expect(out.records[0]).toEqual({ id: "12345678901234567890", px: "0.10", deep: { q: "0.0000001" } });
   });
   it("handles scalars, single objects, paths and prototype keys", () => {
     expect(normalizeJson("[1,2]", { limit }).records).toEqual([{ value: "1" }, { value: "2" }]);
@@ -64,7 +63,7 @@ describe("xml", () => {
   it("finds repeated records and keeps attributes", () => {
     const out = normalizeXml('<?xml version="1.0"?><r><h>x</h><row id="007"><v>1.10</v><t>A &amp; B</t></row><row id="008"><v>2</v><t/></row></r>', { limit });
     expect(out.recordPath).toBe("r.row");
-    expect(out.records).toEqual([{ v: "1.1", t: "A & B", id: "007" }, { v: "2", t: null, id: "008" }]);
+    expect(out.records).toEqual([{ v: "1.10", t: "A & B", id: "007" }, { v: "2", t: null, id: "008" }]);
   });
   it("refuses DTDs and malformed documents", () => {
     expect(() => normalizeXml('<!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><a>&x;</a>', { limit })).toThrow(/not accepted/);
@@ -121,8 +120,7 @@ describe("normalize()", () => {
     const out = await normalize(normalizeInput.parse({ format: "json", content: "[1]" }), config);
     expect(out.request).toMatchObject({ format: "json", contentHash: out.sources[0]?.contentHash });
     expect(out.request).not.toHaveProperty("content");
-    expect(out.sources).toMatchObject([{ type: "inline", role: "data", observedAt: null }]);
-    expect(buildPayload("/v1/normalize", out)).toMatchObject({ sourceType: "inline", observedAt: null, isStale: true });
+    expect(out.sources).toMatchObject([{ type: "inline", role: "data", observedAt: out.sources[0]?.fetchedAt }]);
   });
   it("does not let quotes, comments or CDATA hide a document type", () => {
     const run = (content: string) => normalizeXml(content, { limit: 10 });

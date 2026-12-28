@@ -7,6 +7,7 @@ import { Metrics } from "@/components/metrics";
 import { Proofs } from "@/components/proofs";
 import { Receipts } from "@/components/receipts";
 import { Sandbox } from "@/components/sandbox";
+import { NETWORK } from "@/lib/network";
 
 const instrumentSerif = localFont({ src: "./fonts/instrument-serif-latin-400-italic.woff2", weight: "400", style: "italic", fallback: ["Georgia", "serif"] });
 
@@ -18,8 +19,8 @@ export default function Dashboard() {
           <Instrument />
           <div className="words">
             <LiveBadge />
-            <h1>Real data for <br />AI agents, <em className={instrumentSerif.className}>signed.</em></h1>
-            <p>KYRO turns web documents and Robinhood Chain state into clean, typed JSON, and signs every response so your agent can check it before acting.</p>
+            <h1>{NETWORK.test ? "Data for" : "Real data for"} <br />AI agents, <em className={instrumentSerif.className}>signed.</em></h1>
+            <p>Kyro turns web documents and {NETWORK.test ? "onchain" : "Robinhood Chain"} state into clean, typed JSON, and signs every response so your agent can check it before acting.</p>
             <div className="actions"><Link className="button" href="/sandbox">Open the sandbox</Link><Link className="button glass" href="/mcp">Connect an agent</Link></div>
           </div>
         </div>
@@ -30,7 +31,7 @@ export default function Dashboard() {
         <Proofs />
       </section>
       <section className="wrap section">
-        <div className="head"><div><h2>Try the oracle</h2><p>Requests go to the live API. The signature is then checked again here, in your browser.</p></div></div>
+        <div className="head"><div><h2>Try the oracle</h2><p>{NETWORK.test ? `Requests go to this staging API, which reads ${NETWORK.name}.` : "Requests go to the live API."} The signature is then checked again here, in your browser.</p></div></div>
         <Sandbox />
       </section>
       <section className="wrap section">

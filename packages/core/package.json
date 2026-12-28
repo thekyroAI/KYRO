@@ -1,5 +1,5 @@
 {
-  "name": "@canon/core",
+  "name": "@kyro/core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -19,6 +19,10 @@
     "./legacy": {
       "types": "./dist/legacy.d.ts",
       "default": "./dist/legacy.js"
+    },
+    "./networks": {
+      "types": "./dist/chain/networks.d.ts",
+      "default": "./dist/chain/networks.js"
     },
     "./pay": {
       "types": "./dist/chain/x402.d.ts",

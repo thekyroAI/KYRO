@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Approval, EXACT_ACTIONS, MAX_APPROVAL_SECONDS, type OperatorList, ZERO_HASH, allowedPrices, approvalDigest, approvalProblem, approvalTypedData, companyOf, contentHash, isActive, listProblem, listText, parseList, randomNonce, rpcLevel, signerOf } from "@canon/core";
+import { type Approval, EXACT_ACTIONS, MAX_APPROVAL_SECONDS, type OperatorList, ROBINHOOD_CHAIN_ID, ZERO_HASH, allowedPrices, approvalDigest, approvalProblem, approvalTypedData, companyOf, contentHash, isActive, listProblem, listText, parseList, randomNonce, rpcLevel, signerOf } from "@kyro/core";
 import type { Address, Hex, LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Config } from "./config.js";
@@ -154,7 +154,7 @@ export class Operators {
     return null;
   }
 
-  /** Where payments to CANON could have gone, ever. */
+  /** Where payments to Kyro could have gone, ever. */
   get vaults(): Address[] {
     return [...new Set(this.lists.flatMap(({ list }) => list.terms.vaults))];
   }
@@ -317,12 +317,11 @@ export async function signOrSave(session: OperatorSession, unsigned: Unsigned, a
   return `Not signed yet. ${path} has the message. Sign its \`typedData\` with your key, compare the digest ${approvalDigest(unsigned.message)} with one computed on another machine, and run within the hour: operator submit <file> <signature>`;
 }
 
-const MAINNET = 4663;
 /** What the word of the chain's providers is good for, by the list. Outside production, nothing rests on it. */
 export function chainTrust({ env, chain }: Config, list: OperatorList, now = Date.now() / 1000): { charges: boolean; claims: boolean; level: 0 | 1 | 2 } {
   const level = rpcLevel(list, now);
   if (env.NODE_ENV !== "production") return { charges: true, claims: true, level };
-  return { charges: level >= (chain.chainId === MAINNET ? 2 : 1), claims: level >= 1, level };
+  return { charges: level >= (chain.chainId === ROBINHOOD_CHAIN_ID ? 2 : 1), claims: level >= 1, level };
 }
 
 /** Why this API's settings are not what two operators agreed to, or null. */

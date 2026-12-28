@@ -2,7 +2,7 @@
 // software keys, and both keepers on one machine: independent keepers and a real register are for M11 to show.
 import { createServer, type Server as Http } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type CanonicalEnvelope, type ChainContext, type KeeperClient, type OperatorList, type Reader, type Release, canonicalJson, contentHash, createChain, followLists, keeperClient, listText, paymentId, randomNonce, readJournal, readRegister, refundNonce, registerCall, sealText, signEnvelope, tagOf, verifyPaidResponse } from "@canon/core";
+import { type CanonicalEnvelope, type ChainContext, type KeeperClient, type OperatorList, type Reader, type Release, canonicalJson, contentHash, createChain, followLists, keeperClient, listText, paymentId, randomNonce, readJournal, readRegister, refundNonce, registerCall, sealText, signEnvelope, tagOf, verifyPaidResponse } from "@kyro/core";
 import { type Hex, type LocalAccount, createWalletClient, getAddress, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -45,7 +45,7 @@ describe.skipIf(!HAS_CLUSTERS)("stolen keys and lying providers", () => {
     const { timestamp } = await lab.chain.test.getBlock();
     const hash = await wallet.sendTransaction({ account: wallet.account!, chain: null, to: lab.register.contract, data: registerCall(kind, [{ tag: tagOf(lab.place.deployment, payment), body }], Number(timestamp)).data, gas: 500_000n });
     expect((await lab.chain.test.waitForTransactionReceipt({ hash })).status).toBe("success");
-    return { id: Number(await lab.chain.read("CanonRegistry", "CanonRegistry", lab.register.contract, "checkpointCount", [])), transaction: hash };
+    return { id: Number(await lab.chain.read("KyroRegistry", "KyroRegistry", lab.register.contract, "checkpointCount", [])), transaction: hash };
   };
 
   it("all 256 sets: a client with an honest provider never takes a response for a payment that was not made", async () => {
@@ -252,7 +252,7 @@ describe.skipIf(!HAS_CLUSTERS)("what a client checks by itself", () => {
     const { epoch } = await lab.keepers.clients[0].state();
     // The owner of the contract can let somebody else publish. That is not whom the operators approved.
     const [publisher, unknown] = [privateKeyToAccount(PUBLISHER_KEY), accounts.stranger];
-    await lab.chain.send("CanonRegistry", "CanonRegistry", lab.register.contract, "setSigner", [unknown.address, true]);
+    await lab.chain.send("KyroRegistry", "KyroRegistry", lab.register.contract, "setSigner", [unknown.address, true]);
     const release = async (how: Made, change: object = {}, by = publisher) => {
       const { bundle, envelope } = await lab.bundle(paid, how);
       const receipt = { seq: 9_999, head: contentHash("x"), epoch, kind: "response", payment, body: contentHash(canonicalJson(bundle)), ...change };
@@ -261,7 +261,7 @@ describe.skipIf(!HAS_CLUSTERS)("what a client checks by itself", () => {
       const { data } = registerCall("response", [{ tag: tagOf(lab.place.deployment, payment), body: receipt.body }], Number(timestamp));
       const transaction = await createWalletClient({ account: by, transport: http(lab.chain.rpcUrl) }).sendTransaction({ chain: null, to: lab.register.contract, data, gas: 500_000n });
       expect((await lab.chain.test.waitForTransactionReceipt({ hash: transaction })).status).toBe("success");
-      const id = Number(await lab.chain.read("CanonRegistry", "CanonRegistry", lab.register.contract, "checkpointCount", []));
+      const id = Number(await lab.chain.read("KyroRegistry", "KyroRegistry", lab.register.contract, "checkpointCount", []));
       return lab.check({ ...envelope, release: { bundle, receipt, signatures, register: { id, transaction } } });
     };
     // Everything as it should be. Without this the rest would prove nothing.
@@ -317,7 +317,7 @@ describe.skipIf(!HAS_CLUSTERS)("what a client checks by itself", () => {
 
 describe.skipIf(!HAS_CLUSTERS)("keepers without the archive that operators approved", () => {
   it("record nothing yet, because the payment could have been decided before them", async () => {
-    const text = canonicalJson({ format: "CANON archive/1", deployment: "another", chainId: 4663, responses: [], signers: [], decisions: [] });
+    const text = canonicalJson({ format: "KYRO archive/1", deployment: "another", chainId: 4663, responses: [], signers: [], decisions: [] });
     const lab = await createLab({ terms: { archive: contentHash(text) } });
     try {
       const paid = await lab.payOne();
@@ -416,8 +416,8 @@ describe.skipIf(!HAS_CLUSTERS)("what the second keeper waits for", () => {
 
   it("nothing becomes public with another key than the operators approved, even if the contract takes it", async () => {
     // Nobody would count such an entry, and the same root cannot go in twice.
-    await lab.chain.send("CanonRegistry", "CanonRegistry", lab.register.contract, "setSigner", [accounts.stranger.address, true]);
-    const entries = () => lab.chain.read("CanonRegistry", "CanonRegistry", lab.register.contract, "checkpointCount", []);
+    await lab.chain.send("KyroRegistry", "KyroRegistry", lab.register.contract, "setSigner", [accounts.stranger.address, true]);
+    const entries = () => lab.chain.read("KyroRegistry", "KyroRegistry", lab.register.contract, "checkpointCount", []);
     const before = await entries();
     const right = { ...lab.keepers.change[0] };
     await lab.keepers.stop(0);

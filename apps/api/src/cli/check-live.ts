@@ -1,7 +1,7 @@
-/** Read-only checks of every external assumption CANON makes, against the configured network. Sends no transactions. */
+/** Read-only checks of every external assumption Kyro makes, against the configured network. Sends no transactions. */
 import {
   DEX_VENUES, assessFreshness, createChain, createParser, createQuoteReader, DEFAULT_HTTP, optionalRead, readDex, readWallet, rpc, normalize, normalizeInput, tokenInfo, useEnvironmentProxy,
-} from "@canon/core";
+} from "@kyro/core";
 import { domainSeparator, toFunctionSelector, zeroHash } from "viem";
 import { loadConfig } from "../config.js";
 import { registryAbi, usdgAbi } from "../contracts.js";
@@ -66,9 +66,14 @@ await check("Finalized blocks", async () => {
   ensure(finalized.number <= latest.number, "the finalized block is ahead of the latest");
   return `${latest.number - finalized.number} blocks and ${latest.timestamp - finalized.timestamp} seconds behind the latest`;
 });
+// Without WETH these fail, because then nobody has verified which pair to look for.
+const weth = () => {
+  if (!settings.weth) throw new Error("no WETH is known on this chain");
+  return settings.weth;
+};
 for (const venue of DEX_VENUES)
   await check(`WETH/USDG on ${venue}`, async () => {
-    const { data } = await readDex(chain, { token: settings.weth, venue });
+    const { data } = await readDex(chain, { token: weth(), venue });
     const pools = data.pools as { price: { decimal: string } | null }[];
     // These two are known to list this pair, so finding nothing would mean an address or interface is wrong.
     if (venue === "aero" || venue === "ramses") ensure(pools.length, "no pool found");
@@ -78,15 +83,15 @@ for (const venue of DEX_VENUES)
   });
 await check("DEX pair input", async () => {
   const [forward, reversed] = await Promise.all([
-    readDex(chain, { token: settings.weth, pair: settings.usdg, venue: "uniswap-v3" }),
-    readDex(chain, { token: settings.usdg, pair: settings.weth, venue: "uniswap-v3" }),
+    readDex(chain, { token: weth(), pair: settings.usdg, venue: "uniswap-v3" }),
+    readDex(chain, { token: settings.usdg, pair: weth(), venue: "uniswap-v3" }),
   ]);
   const prices = [forward, reversed].map(({ data }) => Number((data.reference as { price: { decimal: string } } | null)?.price.decimal));
   ensure(Math.abs((prices[0] as number) * (prices[1] as number) - 1) < 0.02, `reversed prices do not agree: ${prices.join(" and ")}`);
-  const { data } = await readDex(chain, { token: settings.weth, venue: "all" });
+  const { data } = await readDex(chain, { token: weth(), venue: "all" });
   const pools = (data.pools as { venue: string; pool: string; type: string }[]).filter((p) => p.pool.length === 42 && p.type !== "liquidity_book");
   const refused = await Promise.all(pools.map(({ pool }) =>
-    readDex(chain, { token: settings.weth, pair: pool as `0x${string}`, venue: "all" }).then(() => false, (error: Error) => /pair is a pool/.test(error.message))));
+    readDex(chain, { token: weth(), pair: pool as `0x${string}`, venue: "all" }).then(() => false, (error: Error) => /pair is a pool/.test(error.message))));
   ensure(pools.length && refused.every(Boolean), "a pool address was accepted as a token");
   return `both directions agree, and all ${pools.length} pool addresses tried were refused`;
 });

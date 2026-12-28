@@ -10,6 +10,14 @@ const MAX_DIGITS = 400;
 
 /** Rewrites a numeric literal as a plain decimal string without going through floating point. */
 export function exactDecimal(literal: string): string | null {
+  const fixed = fixedDecimal(literal);
+  if (fixed === null || !fixed.includes(".")) return fixed;
+  const plain = fixed.replace(/\.?0+$/, "");
+  return plain === "-0" ? "0" : plain;
+}
+
+/** Like `exactDecimal`, but keeps every decimal place that was written: "1.50" stays "1.50". */
+export function fixedDecimal(literal: string): string | null {
   const match = DECIMAL.exec(literal);
   if (!match) return null;
   const [, sign, whole = "", fraction = "", exponentText] = match;
@@ -24,9 +32,8 @@ export function exactDecimal(literal: string): string | null {
   else if (point >= digits.length) [integer, rest] = [digits + "0".repeat(point - digits.length), ""];
   else [integer, rest] = [digits.slice(0, point), digits.slice(point)];
   integer = integer.replace(/^0+(?=\d)/, "");
-  rest = rest.replace(/0+$/, "");
   const plain = rest ? `${integer}.${rest}` : integer;
-  return sign === "-" && plain !== "0" ? `-${plain}` : plain;
+  return sign === "-" && /[1-9]/.test(plain) ? `-${plain}` : plain;
 }
 
 export function amountFromUnits(units: bigint, decimals: number): Amount {
@@ -46,6 +53,16 @@ export function amountFromDecimal(literal: string, decimals?: number): Amount {
   const scale = decimals ?? fraction.length;
   if (fraction.length > scale) throw new RangeError(`${plain} has more than ${scale} decimal places`);
   return amountFromUnits(BigInt(integer + fraction.padEnd(scale, "0")), scale);
+}
+
+/** How far `value` is from `base`, in hundredths of a percent, rounded to the nearest. Null if there is nothing to compare with. */
+export function deviationBps(value: Amount, base: Amount): number | null {
+  const scale = Math.max(value.decimals, base.decimals);
+  const [v, b] = [value, base].map((a) => BigInt(a.units) * 10n ** BigInt(scale - a.decimals)) as [bigint, bigint];
+  if (b <= 0n) return null;
+  const doubled = ((v - b) * 20_000n) / b;
+  const rounded = (doubled + (doubled < 0n ? -1n : 1n)) / 2n;
+  return rounded > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(rounded);
 }
 
 /** numerator / denominator, truncated to `decimals` places. */

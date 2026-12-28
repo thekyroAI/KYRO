@@ -1,4 +1,4 @@
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { type Hex, parseSignature, toEventSelector } from "viem";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { type Chain, USDG, accounts, startChain } from "./harness.js";

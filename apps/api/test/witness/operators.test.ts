@@ -1,6 +1,6 @@
 // Version 5: what operators sign, who checks it, and what a stolen login, a stolen key or a changed database can still do.
 import { randomUUID } from "node:crypto";
-import { type Approval, DAY, type OperatorList, ZERO_HASH, listText } from "@canon/core";
+import { type Approval, DAY, type OperatorList, ZERO_HASH, listText } from "@kyro/core";
 import pg from "pg";
 import type { Hex } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -474,7 +474,7 @@ describe.skipIf(!HAS_CLUSTERS)("what operators sign", () => {
     expect(await run("alice", "witness", ["approve", id])).toMatchObject({ code: 1, output: expect.stringMatching(/another person/) });
     expect(await ok("bob", "witness", ["approve", id])).toMatch(/Approved by two enrolled keys: confirm/);
     // In production, a key in the settings is refused.
-    expect(await run("alice", "witness", ["confirm"], { NODE_ENV: "production", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a" })).toMatchObject({ code: 1, output: expect.stringMatching(/Sign on a device of your own/) });
+    expect(await run("alice", "witness", ["confirm"], { NODE_ENV: "production", PUBLIC_API_URL: "https://a.example", DATABASE_URL: "postgres://x.example/a?sslmode=verify-full" })).toMatchObject({ code: 1, output: expect.stringMatching(/Sign on a device of your own/) });
     // Someone with Alice's login and another key gets as far as the witness, and Bob's command shows it.
     const m = await message(sql, "confirm");
     const [{ id: forged }] = await sql("SELECT canon_witness.request($1, $2, $3) AS id", [WITNESS_VERSION, JSON.stringify(m), await sign(m, "mallory")], "alice");

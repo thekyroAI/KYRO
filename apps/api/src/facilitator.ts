@@ -1,4 +1,4 @@
-import { type ChainContext, CanonError } from "@canon/core";
+import { type ChainContext, KyroError } from "@kyro/core";
 import { x402Facilitator } from "@x402/core/facilitator";
 import type { FacilitatorClient } from "@x402/core/server";
 import { toFacilitatorEvmSigner } from "@x402/evm";
@@ -54,9 +54,9 @@ export function selfHostedFacilitator(config: Config, key: Hex, chain: ChainCont
   const isTransfer = (call: Call) => call.functionName === "transferWithAuthorization" && isAddressEqual(call.address, config.chain.usdg);
   const payer = (call: Call) => String(call.args[0]).toLowerCase();
   async function affordable(call: Call): Promise<bigint> {
-    if (reverts.blocked(payer(call))) throw new CanonError("PAYMENT_ERROR", "Too many transfers by this payer have failed");
+    if (reverts.blocked(payer(call))) throw new KyroError("PAYMENT_ERROR", "Too many transfers by this payer have failed");
     const estimate = await wallet.estimateContractGas({ ...call, account: wallet.account } as unknown as EstimateContractGasParameters);
-    if (estimate > maxGas) throw new CanonError("PAYMENT_ERROR", `The transfer needs ${estimate} gas, above the limit of ${maxGas}`);
+    if (estimate > maxGas) throw new KyroError("PAYMENT_ERROR", `The transfer needs ${estimate} gas, above the limit of ${maxGas}`);
     const limit = (estimate * 5n) / 4n;
     return limit < maxGas ? limit : maxGas;
   }
@@ -68,15 +68,15 @@ export function selfHostedFacilitator(config: Config, key: Hex, chain: ChainCont
     verifyTypedData: (args) => wallet.verifyTypedData(args as never),
     writeContract: async (args) => {
       const call = args as Call;
-      if (!isTransfer(call)) throw new CanonError("PAYMENT_ERROR", "The gas wallet only sends USDG transfers");
+      if (!isTransfer(call)) throw new KyroError("PAYMENT_ERROR", "The gas wallet only sends USDG transfers");
       const [from, nonce] = [call.args[0] as Address, call.args[5] as Hex];
       // USDG would report success and do nothing, and the gas would be wasted.
-      if (await wallet.readContract({ address: call.address, abi: usdgAbi, functionName: "authorizationState", args: [from, nonce] })) throw new CanonError("PAYMENT_ERROR", "The authorization was already used");
+      if (await wallet.readContract({ address: call.address, abi: usdgAbi, functionName: "authorizationState", args: [from, nonce] })) throw new KyroError("PAYMENT_ERROR", "The authorization was already used");
       const data = encodeFunctionData({ abi: (args as { abi: Abi }).abi, functionName: call.functionName, args: call.args });
       return sender.submit({ authorization: authorizationKey(from, nonce), payer: payer(call), to: call.address, data, gas: await affordable(call) });
     },
     sendTransaction: async () => {
-      throw new CanonError("PAYMENT_ERROR", "The gas wallet only sends USDG transfers");
+      throw new KyroError("PAYMENT_ERROR", "The gas wallet only sends USDG transfers");
     },
     waitForTransactionReceipt: ({ hash }) => sender.wait(hash, MINING_TIMEOUT_MS),
     getCode: (args) => wallet.getCode(args),

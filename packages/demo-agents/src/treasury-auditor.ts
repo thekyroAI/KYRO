@@ -1,10 +1,12 @@
-/** Agent 2, over REST: reads a treasury's balances, then checks CANON's newest paid receipt against the chain. */
-import { type Amount, type EndpointPath, ROBINHOOD_DEFAULTS } from "@canon/core";
+/** Agent 2, over REST: reads a treasury's balances, then checks Kyro's newest paid receipt against the chain. */
+import { type Amount, type EndpointPath } from "@kyro/core";
 import type { PaymentRequired } from "@x402/core/types";
 import { getAddress, isAddressEqual } from "viem";
-import { API_URL, type Payment, accept, collect, log, main, pay, trustedSigner } from "./shared.js";
+import { API_URL, USDG, type Payment, accept, collect, log, main, pay, trustedSigner } from "./shared.js";
 
-const treasury = getAddress(process.env.TREASURY_ADDRESS || ROBINHOOD_DEFAULTS.usdg);
+const address = process.env.TREASURY_ADDRESS || USDG;
+if (!address) throw new Error("Set TREASURY_ADDRESS to the wallet to audit");
+const treasury = getAddress(address);
 
 await main(`Treasury auditor (REST): ${treasury}`, async () => {
   const signer = await trustedSigner();
@@ -38,7 +40,7 @@ await main(`Treasury auditor (REST): ${treasury}`, async () => {
   const tx = await call("/v1/tx/decode", { hash: payment.transactionHash });
   const { status, transfers } = tx.data as { status: string; transfers: { token: string; from: string; to: string; rawValue: string }[] };
   const match = transfers.some((t) =>
-    isAddressEqual(t.token as `0x${string}`, ROBINHOOD_DEFAULTS.usdg) && t.from === payment.payer && t.to === payment.payTo && t.rawValue === payment.amount.units);
+    USDG && isAddressEqual(t.token as `0x${string}`, USDG) && t.from === payment.payer && t.to === payment.payTo && t.rawValue === payment.amount.units);
   if (status !== "success" || !match) throw new Error(`Receipt does not match transaction ${payment.transactionHash}`);
   log("audit", `OK: ${payment.amount.decimal} USDG moved from ${payment.payer} to ${payment.payTo}`);
 });

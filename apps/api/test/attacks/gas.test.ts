@@ -8,17 +8,17 @@ import { type Api, type Chain, USDG, accounts, key, startApi, startChain } from 
 import { PRICE, type Payment, authorize, send, sleep, vaultBalance } from "./client.js";
 import { type RpcCall, rpcProxy } from "./rpc-proxy.js";
 
-// M13: settlements from CANON's own gas wallet, when they arrive together, are interrupted, or get stuck.
+// M13: settlements from Kyro's own gas wallet, when they arrive together, are interrupted, or get stuck.
 let chain: Chain;
 let env: Record<string, string>;
 const files: string[] = [];
 const database = () => {
-  files.push(join(tmpdir(), `canon-${randomUUID()}.db`));
+  files.push(join(tmpdir(), `kyro-${randomUUID()}.db`));
   return `file:${files.at(-1)}`;
 };
 beforeAll(async () => {
   chain = await startChain();
-  env = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_PRIVATE_KEY: key(4), TIER_RATE_LIMITS: "9000,9000,9000,9000" };
+  env = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_PRIVATE_KEY: key(4), TIER_RATE_LIMITS: "9000,9001,9002,9003" };
 }, 60_000);
 afterEach(() => blocks("at once"));
 afterAll(() => {

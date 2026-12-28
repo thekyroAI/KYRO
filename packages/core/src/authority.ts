@@ -3,13 +3,13 @@ import { z } from "zod";
 import { canonicalJson } from "./json.js";
 
 /**
- * Who may act for CANON, on what, and how that is proved. An operator approves with a key of their own, and anyone who
+ * Who may act for Kyro, on what, and how that is proved. An operator approves with a key of their own, and anyone who
  * has the list of operators can check the approval later, without a database and without trusting a server.
  *
  * What this proves: two keys on the list signed exactly this. What it cannot prove: that two different people did.
  */
 
-export const LIST_FORMAT = "CANON operators/1";
+export const LIST_FORMAT = "KYRO operators/1";
 export const [HOUR, DAY] = [3_600, 86_400];
 /** Both signatures have to be used within this time. */
 export const MAX_APPROVAL_SECONDS = HOUR;
@@ -70,7 +70,7 @@ const list = z.strictObject({
   revoked: z.array(revocation).max(1_000),
   /** Three others, who can replace the operators together, and can do nothing else. */
   recovery: z.strictObject({ officer: address, witnessOwner: address, deployer: address }),
-  /** What CANON may be paid with, and what for. */
+  /** What Kyro may be paid with, and what for. */
   terms: z.strictObject({
     vaults: z.array(address).min(1).max(50),
     assets: z.array(address).min(1).max(10),
@@ -100,7 +100,7 @@ const list = z.strictObject({
   }),
   /**
    * What is known about how independent the providers of the chain are. 0: nothing. 1: by their written answers. 2: one
-   * of them is a node of CANON's own, with a source of its own. `record` is the hash of those answers.
+   * of them is a node of Kyro's own, with a source of its own. `record` is the hash of those answers.
    */
   rpc: z.strictObject({
     providers: z.array(z.strictObject({ company: text, hosts: z.array(z.string().regex(/^[a-z0-9.-]+(:\d+)?$/)).min(1).max(20) })).max(20),
@@ -146,7 +146,7 @@ const shape = z.strictObject({
   deployment: z.string(), chainId: whole, action: z.string(), target: z.string(), content: hash, seq: whole, head: hash, listVersion: whole, listHash: hash, requestId: hash, issuedAt: whole, expiresAt: whole,
 });
 
-const domain = (chainId: number) => ({ name: "CANON operators", version: "1", chainId }) as const;
+const domain = (chainId: number) => ({ name: "KYRO operators", version: "1", chainId }) as const;
 export const APPROVAL_TYPES = {
   Approval: [
     { name: "deployment", type: "string" }, { name: "action", type: "string" }, { name: "target", type: "string" }, { name: "content", type: "bytes32" },
@@ -262,7 +262,7 @@ export async function listProblem(next: OperatorList, previous: OperatorList | n
     if (after && !same({ ...after, until: 0 }, { ...before, until: 0 })) return `only the time of ${before.person} can be extended`;
   }
   for (const o of operators) if (!previous.operators.some(({ key }) => key === o.key) && o.from < issuedAt + wait) return `${o.person} is new, and has to wait ${wait / HOUR} hours`;
-  // A recovery puts back people who can act. What CANON may do is not theirs to change.
+  // A recovery puts back people who can act. What Kyro may do is not theirs to change.
   if (how === "recover" && !(same(terms, previous.terms) && same(rpc, previous.rpc) && same(recovery, previous.recovery))) return "a recovery can change nothing but the operators";
   return null;
 }

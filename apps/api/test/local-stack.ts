@@ -1,5 +1,5 @@
 /**
- * Runs CANON with payments on, against a throwaway local chain: the API, the witness, the payment checker and both keepers
+ * Runs Kyro with payments on, against a throwaway local chain: the API, the witness, the payment checker and both keepers
  * with their public register. Contracts, signatures and settlements are real. Prices, balances, keys and operators are test
  * data, and everything is on this machine, so nothing here protects anybody. It needs the programs of a Postgres server.
  */
@@ -21,7 +21,7 @@ await world.start(/^active$/, {
   ...market.env, PORT: "4000", LOG_LEVEL: "warn", PUBLIC_API_URL: "http://localhost:4000", REGISTRY_ADDRESS: chain.registry, STAKING_ADDRESS: chain.staking, CHECKPOINT_INTERVAL_SECONDS: "15",
 });
 const { version, hash } = pinOf(world.list);
-console.log(`KYRO local stack: TEST DATA on a local chain, not Robinhood Chain.
+console.log(`Kyro local stack: TEST DATA on a local chain, not Robinhood Chain.
 
   API       http://localhost:4000
   RPC       ${chain.rpcUrl}
@@ -29,10 +29,10 @@ console.log(`KYRO local stack: TEST DATA on a local chain, not Robinhood Chain.
 
 Run the demo agents against it:
 
-  CANON_SIGNER=${privateKeyToAccount(FREE_KEY).address} \\
-  CANON_OPERATOR_LIST=${version}:${hash} \\
-  CANON_RPC_URL=${chain.rpcUrl} \\
-  CANON_VAULT=${chain.vault} \\
+  KYRO_SIGNER=${privateKeyToAccount(FREE_KEY).address} \\
+  KYRO_OPERATOR_LIST=${version}:${hash} \\
+  KYRO_RPC_URL=${chain.rpcUrl} \\
+  KYRO_VAULT=${chain.vault} \\
   AGENT_PRIVATE_KEY=${key(3)} \\
   TREASURY_ADDRESS=${chain.vault} pnpm demo
 `);

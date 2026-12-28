@@ -1,4 +1,4 @@
-import { exactDecimal } from "../decimal.js";
+import { amountFromDecimal, fixedDecimal } from "../decimal.js";
 import type { Warning } from "../envelope.js";
 
 export type FieldType = "decimal" | "boolean" | "date" | "timestamp" | "string" | "nested" | "empty";
@@ -9,8 +9,10 @@ export interface Field {
   type: FieldType;
   /** Unit stripped from the values: an ISO 4217 code or "percent". */
   unit: string | null;
-  /** Largest number of decimal places, for building scaled integers. */
-  scale: number | null;
+  /** Decimal columns: the largest number of decimal places in the column. */
+  decimals: number | null;
+  /** Decimal columns: each record's value as an integer, times 10^`decimals`, in the order of the records. */
+  baseUnits: (string | null)[] | null;
   nullCount: number;
 }
 
@@ -50,9 +52,9 @@ export function parseNumber(text: string): { value: string; unit: string | null 
   if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(body)) body = body.replaceAll(",", "");
   // A leading zero marks an identifier such as a CIK or ZIP code, not a quantity.
   if (!/^(0|[1-9]\d*)?(\.\d+)?([eE][+-]?\d+)?$/.test(body) || !/^[\d.]/.test(body)) return null;
-  const value = exactDecimal(body.startsWith(".") ? `0${body}` : body);
+  const value = fixedDecimal(body.startsWith(".") ? `0${body}` : body);
   if (value === null) return null;
-  return { value: negative && value !== "0" ? `-${value}` : value, unit };
+  return { value: negative && /[1-9]/.test(value) ? `-${value}` : value, unit };
 }
 
 function fieldName(original: string, index: number, used: Set<string>): string {
@@ -90,7 +92,7 @@ export function normalizeTable(
       return NULLS.has(text.toLowerCase()) ? null : text;
     });
     const present = cells.filter((cell) => cell !== null);
-    const field: Field = { name, originalName, type: "string", unit: null, scale: null, nullCount: cells.length - present.length };
+    const field: Field = { name, originalName, type: "string", unit: null, decimals: null, baseUnits: null, nullCount: cells.length - present.length };
     converted.push(cells);
     if (present.length === 0) return { ...field, type: "empty" };
     if (present.some((cell) => typeof cell === "object")) return { ...field, type: "nested" };
@@ -110,8 +112,8 @@ export function normalizeTable(
       const units = new Set(parsed.map((n) => n.unit));
       if (units.size === 1) {
         converted[index] = numbers.map((n) => n?.value ?? null);
-        const scale = parsed.reduce((max, n) => Math.max(max, n.value.split(".")[1]?.length ?? 0), 0);
-        return { ...field, type: "decimal", unit: parsed[0]?.unit ?? null, scale };
+        const decimals = parsed.reduce((max, n) => Math.max(max, n.value.split(".")[1]?.length ?? 0), 0);
+        return { ...field, type: "decimal", unit: parsed[0]?.unit ?? null, decimals, baseUnits: numbers.map((n) => (n === null ? null : amountFromDecimal(n.value, decimals).units)) };
       }
       warn("mixed_units", name, "mixes units");
       return field;

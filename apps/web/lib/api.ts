@@ -1,16 +1,16 @@
 "use client";
-import type { CanonicalEnvelope } from "@canon/core/verify";
+import type { CanonicalEnvelope } from "@kyro/core/verify";
 import type { PaymentRequired } from "@x402/core/types";
 import { useCallback, useEffect, useState } from "react";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000").replace(/\/$/, "");
 /** Who signs the responses that nobody paid for. Set at build time, it is a stronger check than asking the API. */
-export const PINNED_SIGNER = process.env.NEXT_PUBLIC_CANON_SIGNER || null;
+export const PINNED_SIGNER = process.env.NEXT_PUBLIC_KYRO_SIGNER || null;
 
 export interface Amount { decimal: string; units: string; decimals: number }
-export type PaymentView = { status: "not_paid" } | { status: "reversed" } | { status: "paid"; final: boolean; signedTransactionHash: string | null; correction: unknown; amount: Amount; payer: string; transactionHash: string; explorerUrl: string };
+export type PaymentView = { status: "not_paid" } | { status: "reversed" } | { status: "paid"; final: boolean; signedTransactionHash: string | null; correction: unknown; amount: Amount; payer: string; transactionHash: string; explorerUrl: string | null };
 export interface Receipt {
-  id: string; endpoint: string; transport: string; payloadHash: string; nonce: string; signer: string; signature: string; issuedAt: string; expiresAt: string;
+  id: string; endpoint: string; sourceType: string | null; transport: string; payloadHash: string; nonce: string; signer: string; signature: string; issuedAt: string; expiresAt: string;
   isStale: boolean; latencyMs: number; payment: PaymentView; checkpoint: { id: string; root: string; transactionHash: string | null } | null;
 }
 export interface Stats {
@@ -20,7 +20,8 @@ export interface Stats {
 }
 export interface Info {
   signer: { address: string; free: string; authorizedOnchain: boolean | null };
-  chain: { id: number; explorerUrl: string };
+  chain: { id: number; name: string; isMainnet: boolean; explorerUrl: string | null };
+  contracts: { registry: string | null; staking: string | null };
   payments: { enforced: boolean; asset: { address: string }; payTo: string | null };
   endpoints: { method: string; path: string; tool: string; price: Amount }[];
   tiers: { tier: number; name: string; requestsPerMinute: number; discountBps: number; queuePriority: number; minimumStake: string | null }[];
@@ -41,11 +42,18 @@ export class ApiError extends Error {
   }
 }
 
-async function send(path: string, init?: RequestInit): Promise<Response> {
+/** Longer than the API takes for its slowest source. A payment also waits for its block. */
+const TIMEOUT_MS = 30_000;
+const PAID_TIMEOUT_MS = 60_000;
+
+async function send(path: string, init?: RequestInit, timeoutMs = TIMEOUT_MS): Promise<Response> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
-    return await fetch(API_URL + path, init);
+    return await fetch(API_URL + path, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
   } catch {
-    throw new ApiError("OFFLINE", `The KYRO API at ${API_URL} could not be reached`);
+    if (init?.signal?.aborted) throw new ApiError("CANCELLED", "You stopped waiting for this request");
+    if (timeout.aborted) throw new ApiError("TIMEOUT", `The Kyro API did not answer within ${timeoutMs / 1000} seconds`);
+    throw new ApiError("OFFLINE", `The Kyro API at ${API_URL} could not be reached`);
   }
 }
 
@@ -53,7 +61,7 @@ async function unwrap<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(body?.error?.code ?? "HTTP_ERROR", body?.error?.message ?? `HTTP ${response.status}`, response.status, body?.payment ?? null);
   // A reply that was cut off is no reply. It must not pass for the response that somebody paid for.
-  if (typeof body !== "object" || body === null) throw new ApiError("BAD_REPLY", "The reply of the KYRO API was cut off");
+  if (typeof body !== "object" || body === null) throw new ApiError("BAD_REPLY", "The reply of the Kyro API was cut off");
   return body as T;
 }
 
@@ -66,23 +74,31 @@ export type CallOutcome = { envelope: CanonicalEnvelope; receiptId: string | nul
 /** A signed payment and the secret that fetches its response. Both are reused for every attempt. */
 export interface Payment { header: string; retrievalNonce: string }
 
-/** True if asking again with the same payment can still succeed. */
-export const canRetry = (error: ApiError) => error.status === 0 || error.status === 409 || error.status === 429 || error.status >= 500;
+/** The source itself is the problem, and a few seconds do not change that. */
+const SOURCE_ERRORS = ["SOURCE_NOT_CONFIGURED", "UPSTREAM_INVALID", "UPSTREAM_UNAVAILABLE"];
+/**
+ * True if asking again by itself, with the same payment and within seconds, can still succeed. Whoever paid can always ask again
+ * by hand. If a source failed before the payment was submitted, there is no response to wait for, so the error is shown at once.
+ */
+export const canRetry = (error: ApiError) =>
+  !["CANCELLED", "PAYMENT_HELD"].includes(error.code) &&
+  !(SOURCE_ERRORS.includes(error.code) && ["not_submitted", undefined].includes(error.payment?.status)) &&
+  (error.status === 0 || error.status === 409 || error.status === 429 || error.status >= 500);
 
 const nonceOf = ({ header }: Payment) => (JSON.parse(atob(header)) as { payload: { authorization: { nonce: string } } }).payload.authorization.nonce;
 
 export async function callOracle(path: string, init: RequestInit = {}, payment?: Payment): Promise<CallOutcome> {
-  const response = await send(path, { ...init, headers: { ...init.headers, ...(payment && { "PAYMENT-SIGNATURE": payment.header, "X-Canon-Retrieval-Nonce": payment.retrievalNonce }) } });
+  const response = await send(path, { ...init, headers: { ...init.headers, ...(payment && { "PAYMENT-SIGNATURE": payment.header, "X-Kyro-Retrieval-Nonce": payment.retrievalNonce }) } }, payment ? PAID_TIMEOUT_MS : TIMEOUT_MS);
   if (response.status === 402) {
     const { payment: state = null, ...paymentRequired } = await response.json().catch(() => {
-      throw new ApiError("BAD_REPLY", "The reply of the KYRO API was cut off");
+      throw new ApiError("BAD_REPLY", "The reply of the Kyro API was cut off");
     });
     return { paymentRequired, payment: state };
   }
   const envelope = await unwrap<CanonicalEnvelope>(response);
   // Whoever took over the API could answer a paid request with a response that says that nobody paid.
-  if (payment && envelope.attestation?.paymentAuthorizationNonce !== nonceOf(payment)) throw new ApiError("BAD_REPLY", "The KYRO API answered with something else than the response to this payment");
-  return { envelope, receiptId: response.headers.get("x-canon-receipt") };
+  if (payment && envelope.attestation?.paymentAuthorizationNonce !== nonceOf(payment)) throw new ApiError("BAD_REPLY", "The Kyro API answered with something else than the response to this payment");
+  return { envelope, receiptId: response.headers.get("x-kyro-receipt") };
 }
 
 /** Loads a path, and reloads it on an interval while the tab is visible. Old data is kept if a reload fails. */
@@ -100,11 +116,11 @@ export function useApi<T>(path: string | null, intervalMs?: number) {
   useEffect(() => {
     void reload();
     const refresh = () => document.visibilityState === "visible" && void reload();
-    window.addEventListener("canon:receipt", refresh);
+    window.addEventListener("kyro:receipt", refresh);
     const timer = intervalMs ? setInterval(refresh, intervalMs) : undefined;
     return () => {
       clearInterval(timer);
-      window.removeEventListener("canon:receipt", refresh);
+      window.removeEventListener("kyro:receipt", refresh);
     };
   }, [reload, intervalMs]);
   return { ...state, reload };

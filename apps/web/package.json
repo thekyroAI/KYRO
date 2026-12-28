@@ -1,5 +1,5 @@
 {
-  "name": "@canon/web",
+  "name": "@kyro/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@canon/core": "workspace:*",
+    "@kyro/core": "workspace:*",
     "@x402/core": "^2.35.0",
     "geist": "^1.10.0",
     "next": "^16.5.3",

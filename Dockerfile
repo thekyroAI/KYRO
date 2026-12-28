@@ -10,9 +10,9 @@ RUN npm install -g pnpm@10.28.0
 WORKDIR /app
 COPY . .
 RUN pnpm install --frozen-lockfile \
- && pnpm --filter @canon/core build \
- && pnpm --filter @canon/contracts build \
- && pnpm --filter @canon/api build
+ && pnpm --filter @kyro/core build \
+ && pnpm --filter @kyro/contracts build \
+ && pnpm --filter @kyro/api build
 WORKDIR /app/apps/api
 # Built here and not at every start, because that takes more memory than all the rest. The start puts its own address and keys in.
 RUN node --import tsx test/staging-website.ts /app/staging-website

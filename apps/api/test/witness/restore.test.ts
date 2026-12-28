@@ -1,5 +1,5 @@
 // M11: what happens to payments when a database goes back in time. Real API, chain and Postgres servers.
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Api } from "../harness.js";
 import { HAS_CLUSTERS } from "./cluster.js";
@@ -61,7 +61,7 @@ describe.skipIf(!HAS_CLUSTERS)("M11: a restore must not let one payment buy two 
   ])("our own database goes back, by %s", async (_, restore) => {
     let api = await world.start();
     const before = await served(api);
-    const failed = await world.pay(api); // Signed, and first shown to CANON only after the backup.
+    const failed = await world.pay(api); // Signed, and first shown to Kyro only after the backup.
     let later!: Awaited<ReturnType<typeof served>>;
     api = await restore(api, async () => {
       later = await served(api);
@@ -74,7 +74,7 @@ describe.skipIf(!HAS_CLUSTERS)("M11: a restore must not let one payment buy two 
     for (const p of [later.p, failed]) {
       const answer = await world.ask(api, p);
       expect(["409 PAYMENT_HELD", "410 RESPONSE_EXPIRED"]).toContain(`${answer.status} ${answer.body.error.code}`);
-      const stranger = { ...p, headers: { ...p.headers, "x-canon-retrieval-nonce": randomNonce() } };
+      const stranger = { ...p, headers: { ...p.headers, "x-kyro-retrieval-nonce": randomNonce() } };
       expect([403, 409, 422]).toContain((await world.ask(api, stranger)).status);
     }
     expect((await served(api)).text).toBeTruthy(); // And business goes on.

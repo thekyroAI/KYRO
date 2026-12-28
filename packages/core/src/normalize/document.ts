@@ -1,10 +1,13 @@
 import type { Warning } from "../envelope.js";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import { normalizeEdgar } from "./edgar.js";
-import { type TableData, normalizeCsv, normalizeFeed, normalizeJson, normalizeXml } from "./parsers.js";
+import { normalizeSql } from "./sql.js";
+import { type Template, keyValues, newsFromTable } from "./templates.js";
+import { type TableData, normalizeCsv, normalizeFeed, normalizeJson, normalizeXml, parseJsonExact, parseXml } from "./parsers.js";
 
 export interface DocumentOptions {
-  format: "json" | "csv" | "xml" | "rss" | "atom" | "sec-edgar";
+  format: "json" | "csv" | "xml" | "sql" | "rss" | "atom" | "sec-edgar";
+  template?: Template;
   limit: number;
   recordPath?: string;
   delimiter?: string;
@@ -26,7 +29,7 @@ export type ParseDocument = (text: string, options: DocumentOptions) => Promise<
 /** Field names are repeated in every record, so a small document can ask for an answer hundreds of times its size. */
 export const MAX_OUTPUT_CHARS = 2_000_000;
 
-const tooLarge = () => new CanonError("PAYLOAD_TOO_LARGE", `The normalized document would exceed ${MAX_OUTPUT_CHARS / 1e6} MB. Lower "limit" or send fewer fields`);
+const tooLarge = () => new KyroError("PAYLOAD_TOO_LARGE", `The normalized document would exceed ${MAX_OUTPUT_CHARS / 1e6} MB. Lower "limit" or send fewer fields`);
 
 /** Adds up what a value will take as JSON, and stops at the limit. Nothing that large is ever built. */
 function assertFits(value: unknown): void {
@@ -44,23 +47,39 @@ function assertFits(value: unknown): void {
   }
 }
 
-function parse(text: string, { format, limit, recordPath, delimiter, form, concept }: DocumentOptions): ParsedDocument {
-  const table = ({ warnings, ...data }: TableData): ParsedDocument => ({ data, warnings, checks: ["document_parsed", "columns_have_one_type"], documentTime: null });
+function parse(text: string, { format, template, limit, recordPath, delimiter, form, concept }: DocumentOptions): ParsedDocument {
+  if (template === "key_value" && ["json", "xml", "sec-edgar"].includes(format)) {
+    const data = keyValues(format === "xml" ? parseXml(text) : parseJsonExact(text), { recordPath, limit });
+    return { data, warnings: [], checks: ["document_parsed"], documentTime: null };
+  }
+  const table = ({ warnings, ...data }: TableData): ParsedDocument => {
+    const checks = ["document_parsed", "columns_have_one_type"];
+    if (template === "news_feed") {
+      const { data: feed, documentTime } = newsFromTable(data);
+      return { data: feed, warnings, checks: [...checks, "items_have_titles"], documentTime };
+    }
+    if (template === "key_value") return { data: keyValues(data.records, { limit }), warnings, checks, documentTime: null };
+    return { data, warnings, checks, documentTime: null };
+  };
+  // For pairs the limit counts pairs, and how many there are takes every row.
+  const rows = template === "key_value" ? Number.MAX_SAFE_INTEGER : limit;
   switch (format) {
     case "json":
       return table(normalizeJson(text, { recordPath, limit }));
     case "csv":
-      return table(normalizeCsv(text, { delimiter, limit }));
+      return table(normalizeCsv(text, { delimiter, limit: rows }));
     case "xml":
       return table(normalizeXml(text, { recordPath, limit }));
+    case "sql":
+      return table(normalizeSql(text, { recordPath, limit: rows }));
     case "rss":
     case "atom": {
       const feed = normalizeFeed(text, { limit });
-      if (feed.standard !== format) throw new CanonError("PARSE_FAILED", `Document is ${feed.standard}, not ${format}`);
+      if (feed.standard !== format) throw new KyroError("PARSE_FAILED", `Document is ${feed.standard}, not ${format}`);
       return { data: { ...feed }, warnings: [], checks: ["document_parsed", "feed_kind_matches"], documentTime: feed.updatedAt };
     }
     case "sec-edgar": {
-      const { observedAt, ...data } = normalizeEdgar(text, { form, concept, limit });
+      const { observedAt, ...data } = normalizeEdgar(text, { template, form, concept, limit });
       return { data, warnings: [], checks: ["document_parsed", "edgar_document"], documentTime: observedAt };
     }
   }

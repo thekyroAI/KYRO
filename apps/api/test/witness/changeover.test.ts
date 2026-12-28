@@ -3,8 +3,8 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type * as core from "@canon/core";
-import { type CanonicalEnvelope, LEGACY_VERSION, attestationTypedData, contentHash, createCanonPayment, hashPayload, paymentId, randomNonce, verifyArchived, verifyCanonicalEnvelope, verifyPaidResponse } from "@canon/core";
+import type * as core from "@kyro/core";
+import { type CanonicalEnvelope, LEGACY_FORMATS, LEGACY_VERSIONS, type LegacyVersion, attestationTypedData, contentHash, createKyroPayment, hashPayload, paymentId, randomNonce, verifyArchived, verifyCanonicalEnvelope, verifyPaidResponse } from "@kyro/core";
 import type { Hex } from "viem";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeArchive } from "../../src/journal.js";
@@ -17,9 +17,9 @@ import { FREE_KEY, type Keepers, createKeepers, deployRegister } from "./keepers
 import { change, operatorEnv, pinText } from "./operators.js";
 import { type World, createWorld, until } from "./world.js";
 
-/** While this is on, the API and the checker work with the format from before there were keepers. */
-const past = vi.hoisted(() => ({ on: false }));
-vi.mock("@canon/core", async (original) => {
+/** While this is on, the API and the checker work in a format from before the changeover: the one with this number. */
+const past = vi.hoisted(() => ({ on: false, version: 0 }));
+vi.mock("@kyro/core", async (original) => {
   const real = await original<typeof core>();
   return {
     ...real,
@@ -27,20 +27,21 @@ vi.mock("@canon/core", async (original) => {
       const now = await real.signEnvelope(payload, input, account);
       return past.on ? before(real, now, account) : now;
     },
-    checkAttestation: (...[envelope, signer, options, format]: Parameters<typeof core.checkAttestation>) => real.checkAttestation(envelope, signer, options, format ?? (past.on ? real.LEGACY_FORMAT : undefined)),
+    checkAttestation: (...[envelope, signer, options, format]: Parameters<typeof core.checkAttestation>) => real.checkAttestation(envelope, signer, options, format ?? (past.on ? real.LEGACY_FORMATS[(envelope as { schemaVersion: LegacyVersion }).schemaVersion] : undefined)),
   };
 });
 async function before(real: typeof core, { attestation: { signature: _, ...unsigned }, ...payload }: CanonicalEnvelope, account = accounts.oracle as Parameters<typeof core.signEnvelope>[2]): Promise<CanonicalEnvelope> {
-  const old = { ...payload, schemaVersion: real.LEGACY_VERSION } as unknown as typeof payload;
+  const version = real.LEGACY_VERSIONS[past.version] as LegacyVersion;
+  const old = { ...payload, schemaVersion: version } as unknown as typeof payload;
   const attestation = { ...unsigned, payloadHash: real.hashPayload(old) };
-  const signature = await account.signTypedData(real.attestationTypedData(payload.endpoint, attestation, { name: "CANON", version: "2", chainId: attestation.chainId }) as never);
+  const signature = await account.signTypedData(real.attestationTypedData(payload.endpoint, attestation, real.LEGACY_FORMATS[version].signing) as never);
   return { ...old, attestation: { ...attestation, signature } };
 }
 /** Another response, by somebody who has the old key. */
 async function forge(genuine: CanonicalEnvelope, change: object = {}): Promise<CanonicalEnvelope> {
   const { attestation: { signature: _, ...unsigned }, ...payload } = genuine;
   const attestation = { ...unsigned, nonce: randomNonce(), payloadHash: hashPayload(payload), ...change };
-  return { ...payload, attestation: { ...attestation, signature: await accounts.oracle.signTypedData(attestationTypedData(payload.endpoint, attestation, { name: "CANON", version: "2", chainId: 4663 }) as never) } };
+  return { ...payload, attestation: { ...attestation, signature: await accounts.oracle.signTypedData(attestationTypedData(payload.endpoint, attestation, LEGACY_FORMATS[(genuine as { schemaVersion: string }).schemaVersion as LegacyVersion].signing) as never) } };
 }
 
 describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
@@ -51,7 +52,7 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
   beforeAll(async () => {
     past.on = true;
     world = await createWorld();
-    folder = mkdtempSync(join(tmpdir(), "canon-changeover-"));
+    folder = mkdtempSync(join(tmpdir(), "kyro-changeover-"));
     api = await world.start();
   }, 120_000);
   afterAll(async () => {
@@ -68,8 +69,10 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
       expect(answer.status, answer.text).toBe(200);
       return { p, text: answer.text, body: answer.body };
     };
-    const [one, two] = [await served(), await served()];
-    expect(one.body.schemaVersion).toBe(LEGACY_VERSION);
+    const one = await served();
+    past.version = 1;
+    const two = await served();
+    expect([one.body.schemaVersion, two.body.schemaVersion]).toEqual(LEGACY_VERSIONS);
     const status = async (p: Payment) => (await api.store.findPayment({ authorizationKey: p.key }))!.status;
     // A payment that ends as a refund.
     const lost = await world.pay(api);
@@ -93,7 +96,7 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
       decisions: await world.witness.sql("SELECT key, decision, content_hash FROM canon_witness.payments ORDER BY key"),
     });
     const were = await rows();
-    expect(were.calls.map(({ format }: any) => format)).toEqual([LEGACY_VERSION, LEGACY_VERSION]);
+    expect(were.calls.map(({ format }: any) => format).sort()).toEqual([...LEGACY_VERSIONS].sort());
 
     const file = join(folder, "archive.json");
     expect(await command("alice", "operator", ["archive", file])).toMatch(/2 responses and 3 decisions/);
@@ -134,7 +137,7 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
       expect(await verifyPaidResponse(response, { rules, client })).toMatchObject({ status: "invalid", reason: expect.stringMatching(/not a response of the kind/) });
       expect((await verifyCanonicalEnvelope(response, accounts.oracle.address)).valid).toBe(false);
       // Nor does it help to give it the new name.
-      expect((await verifyPaidResponse({ ...response, schemaVersion: "canon/3" }, { rules, client })).status).toBe("invalid");
+      expect((await verifyPaidResponse({ ...response, schemaVersion: "kyro.v1" }, { rules, client })).status).toBe("invalid");
     }
     expect(await verifyArchived(one.body, { text, hash })).toMatchObject({ status: "genuine record", reason: expect.stringMatching(/does not show that anyone paid/) });
     for (const response of forged) expect((await verifyArchived(response, { text, hash })).status).toBe("not on record");
@@ -154,6 +157,7 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
     expect(await verifyPaidResponse(now.body, { rules, client, payer: accounts.payer.address })).toMatchObject({ status: "valid" });
 
     // The web page's own check, which trusts nothing but the list that it was built with. By a path that the types of this package leave alone.
+    process.env.NEXT_PUBLIC_CHAIN_ID = "4663";
     const page = (await import(/* @vite-ignore */ new URL("../../../web/lib/pay.ts", import.meta.url).href)) as { checkResponse(envelope: unknown, options: object): Promise<{ tone: string; label: string; reason: string | null }> };
     const lists = () => mine.clients[0].lists();
     const look = (envelope: unknown, more: object = {}) => page.checkResponse(envelope, { pin: pinText(next), signer: null, client, lists, published: async () => releaser!.options.signer.address, ...more });
@@ -169,11 +173,11 @@ describe.skipIf(!HAS_CLUSTERS)("the changeover to keepers", () => {
     const agent = (env: Record<string, string>) => new Promise<string>((resolve) =>
       execFile(process.execPath, ["--import", "tsx", "src/treasury-auditor.ts"], {
         cwd: new URL("../../../../packages/demo-agents/", import.meta.url), timeout: 60_000,
-        env: { PATH: process.env.PATH, CANON_API_URL: api.url, CANON_VAULT: world.chain.vault, CANON_RPC_URL: world.chain.rpcUrl, CANON_OPERATOR_LIST: pinText(next), AGENT_PRIVATE_KEY: key(3), CANON_SIGNER: accounts.stranger.address, ...env },
+        env: { PATH: process.env.PATH, KYRO_API_URL: api.url, KYRO_VAULT: world.chain.vault, KYRO_RPC_URL: world.chain.rpcUrl, KYRO_OPERATOR_LIST: pinText(next), AGENT_PRIVATE_KEY: key(3), KYRO_SIGNER: accounts.stranger.address, ...env },
       }, (_, stdout, stderr) => resolve(stdout + stderr)));
     expect(await agent({})).toMatch(/audit\s+OK/);
-    expect(await agent({ CANON_OPERATOR_LIST: "" })).toMatch(/failed\s+Set CANON_OPERATOR_LIST/);
-    expect(await agent({ CANON_OPERATOR_LIST: `2:0x${"1".repeat(64)}` })).toMatch(/failed\s+The list of operators that you trust is not among these/);
+    expect(await agent({ KYRO_OPERATOR_LIST: "" })).toMatch(/failed\s+Set KYRO_OPERATOR_LIST/);
+    expect(await agent({ KYRO_OPERATOR_LIST: `2:0x${"1".repeat(64)}` })).toMatch(/failed\s+The list of operators that you trust is not among these/);
   }, 240_000);
 });
 
@@ -194,10 +198,10 @@ describe("the archive", () => {
 
   it("a client from before the changeover signs no payment on the new terms", async () => {
     // It knows only this scheme, and refuses before it asks for a signature. The new client does the same the other way round.
-    const terms = (scheme: string) => ({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:4663", asset: USDG, amount: "5000", payTo: `0x${"22".repeat(20)}`, maxTimeoutSeconds: 120, extra: { name: "Global Dollar", version: "1", canon: { scheme, api: "a", deployment: "d", epoch: "e" } } }] });
+    const terms = (scheme: string) => ({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:4663", asset: USDG, amount: "5000", payTo: `0x${"22".repeat(20)}`, maxTimeoutSeconds: 120, extra: { name: "Global Dollar", version: "1", kyro: { scheme, api: "a", deployment: "d", epoch: "e" } } }] });
     const signTypedData = vi.fn();
     const limits = { chainId: 4663, asset: USDG as Hex, maxAmount: 5000n, payTo: `0x${"22".repeat(20)}` as Hex };
-    await expect(createCanonPayment(terms("CANON payment/1"), { address: accounts.payer.address, signTypedData } as never, limits)).rejects.toThrow(/which KYRO deployment/);
+    await expect(createKyroPayment(terms("CANON payment/1"), { address: accounts.payer.address, signTypedData } as never, limits)).rejects.toThrow(/which Kyro deployment/);
     expect(signTypedData).not.toHaveBeenCalled();
   });
 });

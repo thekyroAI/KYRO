@@ -4,7 +4,7 @@ import { lies } from "../attacks/claims.js";
 import { type Payment, submitDirectly, vaultBalance } from "../attacks/client.js";
 import { type World, createWorld, stopBeforeRegistering, until } from "./world.js";
 
-// M-2a, for what only the witness can cause: it cannot be reached, or CANON restarted in the middle of a payment.
+// M-2a, for what only the witness can cause: it cannot be reached, or Kyro restarted in the middle of a payment.
 let world: World;
 beforeAll(async () => void (world = await createWorld()), 90_000);
 afterAll(() => world?.close(), 60_000);

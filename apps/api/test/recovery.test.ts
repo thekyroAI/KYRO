@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type CanonicalEnvelope, randomNonce, checkAttestation, verifyEnvelopePayment } from "@canon/core";
+import { type CanonicalEnvelope, randomNonce, checkAttestation, verifyEnvelopePayment } from "@kyro/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
@@ -23,7 +23,7 @@ let env: Record<string, string>;
 let api: Api;
 const files: string[] = [];
 const database = () => {
-  const file = join(tmpdir(), `canon-${randomUUID()}.db`);
+  const file = join(tmpdir(), `kyro-${randomUUID()}.db`);
   files.push(file);
   return `file:${file}`;
 };
@@ -32,7 +32,7 @@ beforeAll(async () => {
   chain = await startChain();
   facilitator = await startFacilitator(chain.rpcUrl, key(4), "t");
   batcher = await chain.deploy("Fixtures", "MockBatcher", []);
-  env = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "t", TIER_RATE_LIMITS: "1000,1000,1000,1000" };
+  env = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "t", TIER_RATE_LIMITS: "1000,1001,1002,1003" };
   api = await startApi(env);
 }, 60_000);
 afterEach(() => {
@@ -60,7 +60,7 @@ async function authorize(path = walletPath(), base = api, seconds?: number): Pro
   const terms = decodePaymentRequiredHeader((await fetch(base.url + path)).headers.get("payment-required") as string);
   const { payload, retrievalNonce: secret } = await signPayment(terms, payer, seconds);
   const { nonce, from } = payload.payload.authorization;
-  return { path, payload, secret, nonce, headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-canon-retrieval-nonce": secret }, key: `eip155:4663:${USDG}:${from}:${nonce}`.toLowerCase() };
+  return { path, payload, secret, nonce, headers: { "payment-signature": encodePaymentSignatureHeader(payload), "x-kyro-retrieval-nonce": secret }, key: `eip155:4663:${USDG}:${from}:${nonce}`.toLowerCase() };
 }
 async function send(p: Payment, base = api, headers: Record<string, string> = {}, path = p.path) {
   const response = await fetch(base.url + path, { headers: { ...p.headers, ...headers } });
@@ -68,7 +68,7 @@ async function send(p: Payment, base = api, headers: Record<string, string> = {}
   return { status: response.status, text, body: JSON.parse(text) as any, headers: response.headers };
 }
 const row = async (p: Payment, store: Store = api.store) => (await store.findPayment({ authorizationKey: p.key })) as PaymentRow;
-/** A payment that CANON has submitted without getting an answer, and that has not reached the chain. */
+/** A payment that Kyro has submitted without getting an answer, and that has not reached the chain. */
 async function unanswered(p: Payment, base = api) {
   facilitator.failNext("settle", 502);
   expect(await send(p, base)).toMatchObject({ status: 502, body: { error: { code: "PAYMENT_ERROR" } } });
@@ -103,7 +103,7 @@ describe("attributing payments inside shared transactions", () => {
     const before = await vault();
     await chain.send("MockUSDG", "MockUSDG", USDG, "approve", [batcher, 10_000n], payer);
     const plain = encodeFunctionData({ abi: erc20Abi, functionName: "transferFrom", args: [payer.address, chain.vault, PRICE] });
-    // The same amount also moves from payer to vault just before and just after, without CANON's authorization.
+    // The same amount also moves from payer to vault just before and just after, without Kyro's authorization.
     const receipt = await batch(await signedTransfer(stranger.address, 5n), plain, genuine(p), plain, await signedTransfer(chain.vault, PRICE - 1n));
     const { status, body } = await send(p);
     expect(status).toBe(200);
@@ -130,7 +130,7 @@ describe("attributing payments inside shared transactions", () => {
   it("does not let a worthless authorization with the same nonce borrow another payment", async () => {
     const [cheat, honest] = [await unanswered(await authorize()), await unanswered(await authorize())];
     const before = await vault();
-    // The payer spends the nonce shown to CANON on a transfer to self, beside one genuine payment.
+    // The payer spends the nonce shown to Kyro on a transfer to self, beside one genuine payment.
     await batch(await signedTransfer(payer.address, 0n, cheat.nonce), genuine(honest));
     expect(await send(cheat)).toMatchObject(undecided);
     await finalize();
@@ -185,7 +185,7 @@ describe("a payment that never happens", () => {
     expect(await send(p)).toMatchObject({ status: 402 });
   });
   it("is void once it has expired unused by the chain's clock, not before, and frees the client's nonce", async () => {
-    const mine = { "x-canon-nonce": randomNonce() };
+    const mine = { "x-kyro-nonce": randomNonce() };
     const p = await authorize(walletPath(), api, 8);
     facilitator.failNext("settle", 502);
     expect((await send(p, api, mine)).status).toBe(502);
@@ -203,7 +203,7 @@ describe("a payment that never happens", () => {
     expect(facilitator.calls.filter((c) => c === "settle")).toHaveLength(settles);
     expect((await send(p, api, mine)).status).toBe(402);
     const again = await send(await authorize(), api, mine);
-    expect(again).toMatchObject({ status: 200, body: { attestation: { nonce: mine["x-canon-nonce"] } } });
+    expect(again).toMatchObject({ status: 200, body: { attestation: { nonce: mine["x-kyro-nonce"] } } });
   }, 20_000);
   it("is refused at once if it could stay open for long, and stays usable by the payer", async () => {
     await expect(authorize(walletPath(), api, 3600)).rejects.toThrow(/900 is the most/); // The client does not even sign it.
@@ -304,7 +304,7 @@ describe("recovery after a crash", () => {
     const rest = await send(p);
     const client = new Client({ name: "test", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${api.url}/mcp`)));
-    const mcp = await client.callTool({ name: "canon_wallet_state", arguments: { address: USDG }, _meta: { "x402/payment": p.payload, "canon/retrieval-nonce": p.secret } });
+    const mcp = await client.callTool({ name: "kyro_wallet_state", arguments: { address: USDG }, _meta: { "x402/payment": p.payload, "kyro/retrieval-nonce": p.secret } });
     expect(mcp.structuredContent).toEqual(rest.body);
     await client.close();
   });
@@ -358,9 +358,9 @@ describe("the retrieval nonce", () => {
   it("is required with every payment, and nothing is charged or recorded without it", async () => {
     const [p, before] = [await authorize(), await vault()];
     const mine = randomNonce();
-    const bad: Record<string, string>[] = [{ "x-canon-retrieval-nonce": "" }, { "x-canon-retrieval-nonce": "0x12" }, { "x-canon-retrieval-nonce": `0x${"00".repeat(32)}` }, { "x-canon-retrieval-nonce": p.nonce }, { "x-canon-retrieval-nonce": mine, "x-canon-nonce": mine }];
+    const bad: Record<string, string>[] = [{ "x-kyro-retrieval-nonce": "" }, { "x-kyro-retrieval-nonce": "0x12" }, { "x-kyro-retrieval-nonce": `0x${"00".repeat(32)}` }, { "x-kyro-retrieval-nonce": p.nonce }, { "x-kyro-retrieval-nonce": mine, "x-kyro-nonce": mine }];
     for (const headers of bad) expect((await send(p, api, headers)).status, JSON.stringify(headers)).toBe(400);
-    const { "x-canon-retrieval-nonce": _, ...without } = p.headers;
+    const { "x-kyro-retrieval-nonce": _, ...without } = p.headers;
     expect((await fetch(api.url + p.path, { headers: without })).status).toBe(400);
     expect(await row(p)).toBeNull();
     expect(await vault()).toBe(before);
@@ -372,9 +372,9 @@ describe("the retrieval nonce", () => {
     const answers = new Set<string>();
     for (const p of [signed, settling]) {
       const others = [
-        await send(p, api, { "x-canon-retrieval-nonce": randomNonce() }), // Someone who copied the payment from the chain.
+        await send(p, api, { "x-kyro-retrieval-nonce": randomNonce() }), // Someone who copied the payment from the chain.
         await send(p, api, {}, walletPath(payer.address)), // Another question for the same money.
-        await send(p, api, { "x-canon-nonce": randomNonce() }),
+        await send(p, api, { "x-kyro-nonce": randomNonce() }),
         await send(p, api, { "payment-signature": encodePaymentSignatureHeader({ ...p.payload, payload: { ...p.payload.payload, signature: `0x${"11".repeat(65)}` } }) }),
       ];
       for (const o of others) {
@@ -397,19 +397,19 @@ describe("the retrieval nonce", () => {
     facilitator.failNext("settle", 502);
     seen.push((await send(p, logged)).text); // An error is logged on the way.
     seen.push((await send(p, logged)).text);
-    seen.push((await send(p, logged, { "x-canon-nonce": randomNonce() })).text);
-    seen.push((await send({ ...p, headers: { ...p.headers, "x-canon-retrieval-nonce": `${p.secret}00` } }, logged)).text);
+    seen.push((await send(p, logged, { "x-kyro-nonce": randomNonce() })).text);
+    seen.push((await send({ ...p, headers: { ...p.headers, "x-kyro-retrieval-nonce": `${p.secret}00` } }, logged)).text);
     for (const path of ["/v1/receipts", "/v1/stats", "/v1/oracle/info", `/v1/receipts/${(await logged.store.listReceipts({ limit: 1 })).receipts[0]?.call.id}`]) seen.push(await (await fetch(logged.url + path)).text());
     seen.push(JSON.stringify(await logged.store.db.select().from(logged.store.t.payments)), JSON.stringify(await logged.store.db.select().from(logged.store.t.nonces)));
     await logged.close();
     expect(lines.length).toBeGreaterThan(5);
-    expect(seen.join()).toContain("canon/3");
+    expect(seen.join()).toContain("kyro.v1");
     const everything = [...seen, ...lines].join("\n").toLowerCase();
     expect(everything).not.toContain(p.secret.slice(2));
     expect(lines.join()).not.toContain(p.headers["payment-signature"]);
   });
   it("cannot be combined with a response nonce that was used before, and then nothing is charged", async () => {
-    const mine = { "x-canon-nonce": randomNonce() };
+    const mine = { "x-kyro-nonce": randomNonce() };
     expect((await send(await authorize(), api, mine)).status).toBe(200);
     const [p, before] = [await authorize(), await vault()];
     expect(await send(p, api, mine)).toMatchObject({ status: 409, body: { error: { code: "NONCE_REUSED" } } });

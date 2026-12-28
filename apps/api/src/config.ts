@@ -1,7 +1,8 @@
-import { type ChainConfig, DEFAULT_EQUITIES, type EndpointPath, ROBINHOOD_CHAIN_ID, ROBINHOOD_DEFAULTS } from "@canon/core";
+import { type ChainConfig, type EndpointPath, ROBINHOOD_CHAIN_ID, addressOfOther, chainName, profileOf, serverOfOther } from "@kyro/core";
 import { type Address, type Hex, getAddress, isAddress } from "viem";
 import { z } from "zod";
 import { type SharedRange, parseSharedRanges } from "./callers.js";
+import { databaseProblem } from "./db/tls.js";
 
 // An empty value in a .env file means "not set".
 const unset = (value: unknown) => (value === "" ? undefined : value);
@@ -9,7 +10,8 @@ const optional = <T extends z.ZodType>(schema: T) => z.preprocess(unset, schema.
 const withDefault = <T extends z.ZodType>(schema: T, value: z.input<T>) => z.preprocess((v) => unset(v) ?? value, schema);
 
 const address = z.string().refine((v) => isAddress(v), "must be a valid address").transform((v): Address => getAddress(v));
-const venueAddress = z.union([z.literal("off").transform(() => null), address]);
+// "off" as well as nothing: a venue without an address is not read.
+const venueAddress = z.preprocess((v) => unset(v) ?? "off", z.union([z.literal("off").transform(() => null), address]));
 const privateKey = z.string().regex(/^0x[0-9a-fA-F]{64}$/, "must be a 0x-prefixed 32-byte hex key").transform((v) => v as Hex);
 const flag = z.enum(["true", "false"]).transform((v) => v === "true");
 const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
@@ -25,6 +27,9 @@ const schema = z.object({
   PUBLIC_API_URL: optional(httpUrl),
   CORS_ORIGINS: withDefault(z.string(), "http://localhost:3000"),
   TRUST_PROXY_HOPS: withDefault(int(0, 10), 0),
+  MAINTENANCE_INTERVAL_SECONDS: withDefault(int(5, 3600), 30),
+  CLIENT_IP_HEADER: optional(z.enum(["x-real-ip"])),
+  PROXY_SECRET: optional(z.string().refine((v) => v.length >= 32, "must have at least 32 characters")),
   SHARED_IPV6_RANGES: withDefault(
     z.string().transform((text, ctx): SharedRange[] => {
       const ranges = parseSharedRanges(text);
@@ -33,32 +38,35 @@ const schema = z.object({
     }),
     "",
   ),
-  DATABASE_URL: withDefault(z.string().regex(/^(file:|postgres(ql)?:\/\/|:memory:$)/, "must start with file: or postgres://"), "file:./canon.db"),
+  DATABASE_URL: withDefault(z.string().regex(/^(file:|postgres(ql)?:\/\/|:memory:$)/, "must start with file: or postgres://"), "file:./kyro.db"),
 
   CHAIN_ID: withDefault(int(1, Number.MAX_SAFE_INTEGER), ROBINHOOD_CHAIN_ID),
-  RPC_URL: withDefault(httpUrl, ROBINHOOD_DEFAULTS.rpcUrl),
+  // From here to EQUITY_LISTINGS, what is not set comes from the profile of the chain, if it has one: see `withProfile`.
+  RPC_URL: httpUrl,
+  RPC_URL_FALLBACK: optional(httpUrl),
   RPC_URL_SECOND: optional(httpUrl),
-  EXPLORER_URL: withDefault(httpUrl, ROBINHOOD_DEFAULTS.explorerUrl),
-  USDG_ADDRESS: withDefault(address, ROBINHOOD_DEFAULTS.usdg),
-  WETH_ADDRESS: withDefault(address, ROBINHOOD_DEFAULTS.weth),
-  UNISWAP_V2_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.uniswapV2Factory),
-  UNISWAP_V3_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.uniswapV3Factory),
-  UNISWAP_V4_STATE_VIEW: withDefault(venueAddress, ROBINHOOD_DEFAULTS.uniswapV4StateView),
-  AERO_SLIPSTREAM_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.aero.slipstreamFactory),
-  AERO_VOLATILE_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.aero.volatileFactory),
-  RAMSES_V3_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.ramses.v3Factory),
-  RAMSES_PAIR_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.ramses.pairFactory),
-  RAMSES_DLMM_FACTORY: withDefault(venueAddress, ROBINHOOD_DEFAULTS.ramses.dlmmFactory),
+  EXPLORER_URL: optional(httpUrl),
+  WALLET_HISTORY_BLOCKS: withDefault(int(0, 1_000_000), 10_000),
+  USDG_ADDRESS: address,
+  WETH_ADDRESS: optional(address),
+  UNISWAP_V2_FACTORY: venueAddress,
+  UNISWAP_V3_FACTORY: venueAddress,
+  UNISWAP_V4_STATE_VIEW: venueAddress,
+  AERO_SLIPSTREAM_FACTORY: venueAddress,
+  AERO_VOLATILE_FACTORY: venueAddress,
+  RAMSES_V3_FACTORY: venueAddress,
+  RAMSES_PAIR_FACTORY: venueAddress,
+  RAMSES_DLMM_FACTORY: venueAddress,
   EQUITY_LISTINGS: withDefault(
     z.string().transform((text, ctx) => {
       try {
-        return z.record(z.string().regex(/^[A-Z][A-Z0-9.-]{0,9}$/), z.strictObject({ token: address, feed: address })).parse(JSON.parse(text));
+        return z.record(z.string().regex(/^[A-Z][A-Z0-9.-]{0,9}$/), z.strictObject({ token: address, feed: address, cik: z.string().regex(/^[1-9]\d{0,9}$/).optional() })).parse(JSON.parse(text));
       } catch {
         ctx.addIssue({ code: "custom", message: 'must be JSON like {"AAPL":{"token":"0x…","feed":"0x…"}}' });
         return z.NEVER;
       }
     }),
-    JSON.stringify(DEFAULT_EQUITIES),
+    "{}",
   ),
 
   ORACLE_PRIVATE_KEY: optional(privateKey),
@@ -133,12 +141,14 @@ export interface Config {
   prices: Record<EndpointPath, bigint>;
   corsOrigins: string[];
   publicUrl: string;
+  /** Answers only what comes straight from this machine: see `isForwarded`. */
+  localOnly?: boolean;
 }
 
 const sameServer = (a: string, b: string) => URL.canParse(a) && URL.canParse(b) && new URL(a).host === new URL(b).host;
 /** Two names under one domain are most likely one company. That two companies share nothing, nobody can check here. */
 const provider = (url: string) => {
-  const { hostname } = new URL(url);
+  const hostname = new URL(url).hostname.replace(/\.$/, "");
   return /^[\d.]+$|:/.test(hostname) ? hostname : hostname.split(".").slice(-2).join(".");
 };
 const USDG_DECIMALS = 6;
@@ -147,16 +157,127 @@ const toUnits = (decimal: string): bigint => {
   return BigInt(whole + fraction.padEnd(USDG_DECIMALS, "0"));
 };
 
+/**
+ * Fills in what is known about the chain of CHAIN_ID, and nothing that is known about another one. A chain without a
+ * profile, such as a private one for tests, has to be given all of its own values.
+ */
+function withProfile(source: Record<string, string | undefined>): Record<string, string | undefined> {
+  const known = profileOf(Number(source.CHAIN_ID || ROBINHOOD_CHAIN_ID));
+  if (!known) return source;
+  const { uniswapV2Factory, uniswapV3Factory, uniswapV4StateView, aero, ramses } = known;
+  const values: Record<string, string | null> = {
+    RPC_URL: known.rpcUrl, EXPLORER_URL: known.explorerUrl, USDG_ADDRESS: known.usdg, WETH_ADDRESS: known.weth,
+    UNISWAP_V2_FACTORY: uniswapV2Factory, UNISWAP_V3_FACTORY: uniswapV3Factory, UNISWAP_V4_STATE_VIEW: uniswapV4StateView,
+    AERO_SLIPSTREAM_FACTORY: aero.slipstreamFactory, AERO_VOLATILE_FACTORY: aero.volatileFactory,
+    RAMSES_V3_FACTORY: ramses.v3Factory, RAMSES_PAIR_FACTORY: ramses.pairFactory, RAMSES_DLMM_FACTORY: ramses.dlmmFactory,
+    EQUITY_LISTINGS: JSON.stringify(known.equities),
+  };
+  return { ...source, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [name, source[name] || (value ?? undefined)])) };
+}
+
+/** Settings that belong to another public chain than the one of CHAIN_ID. */
+function mixedUp(env: Env): string[] {
+  const other = (name: string, whose: string | null) => (whose ? [`${name}: this belongs to ${whose}, and CHAIN_ID is ${env.CHAIN_ID}`] : []);
+  const servers = ["RPC_URL", "RPC_URL_FALLBACK", "RPC_URL_SECOND", "EXPLORER_URL"] as const;
+  const contracts = [
+    "USDG_ADDRESS", "WETH_ADDRESS", "UNISWAP_V2_FACTORY", "UNISWAP_V3_FACTORY", "UNISWAP_V4_STATE_VIEW", "AERO_SLIPSTREAM_FACTORY",
+    "AERO_VOLATILE_FACTORY", "RAMSES_V3_FACTORY", "RAMSES_PAIR_FACTORY", "RAMSES_DLMM_FACTORY",
+  ] as const;
+  return [
+    ...servers.flatMap((name) => (env[name] ? other(name, serverOfOther(env.CHAIN_ID, env[name])) : [])),
+    ...contracts.flatMap((name) => (env[name] ? other(name, addressOfOther(env.CHAIN_ID, env[name])) : [])),
+    ...Object.entries(env.EQUITY_LISTINGS).flatMap(([symbol, { token, feed }]) => other(`EQUITY_LISTINGS (${symbol})`, addressOfOther(env.CHAIN_ID, token) ?? addressOfOther(env.CHAIN_ID, feed))),
+  ];
+}
+
+/** Of whoever runs the chain's public endpoint, under any of its names. */
+const isPublicEndpoint = (url: string, chainId: number) => {
+  const known = profileOf(chainId);
+  return known !== null && provider(url) === provider(known.rpcUrl);
+};
+const isLoopback = (url: string) => URL.canParse(url) && /^(127(\.\d+){3}|localhost|\[::1\])$/.test(new URL(url).hostname);
+
+/** What only code can say about the environment, so that no setting can switch a check off. */
+export interface LoadOptions {
+  /**
+   * For the tests, whose throwaway chain has Robinhood Chain's ID. It counts only with NODE_ENV=test, and only while every
+   * server of the chain is on this machine. No program that Kyro ships passes it.
+   */
+  localChain?: boolean;
+  /**
+   * Which program is about to answer requests. It only ever adds checks. On Robinhood Chain a `deployment` runs in production
+   * mode or not at all, because no setting shows whether a proxy makes it public. `development` is `pnpm dev`, which is not
+   * part of the build: it answers this machine only and gets none of Kyro's keys.
+   */
+  serves?: "deployment" | "development";
+}
+
 /** Reads and checks the environment. Error messages name variables but never print their values. */
-export function loadConfig(source: Record<string, string | undefined>): Config {
-  const parsed = schema.safeParse(source);
-  if (!parsed.success)
-    throw new Error(`Invalid configuration:\n${parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.code === "custom" || i.code === "invalid_format" ? i.message : "has an invalid value"}`).join("\n")}`);
+export function loadConfig(source: Record<string, string | undefined>, { localChain = false, serves }: LoadOptions = {}): Config {
+  const given = withProfile(source);
+  const parsed = schema.safeParse(given);
+  if (!parsed.success) {
+    // Only what no chain but this one can say has neither a default nor the right to be missing.
+    const why = ({ code, message, path }: z.core.$ZodIssue) =>
+      code === "invalid_value" && path[0] === "NODE_ENV" ? "must be development, test or production" : !given[String(path[0])] ? `required, because no verified value is known for ${chainName(Number(given.CHAIN_ID))}` : code === "custom" || code === "invalid_format" ? message : "has an invalid value";
+    throw new Error(`Invalid configuration:\n${parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${why(i)}`).join("\n")}`);
+  }
   const env = parsed.data;
   const problems: string[] = [];
+  const chainServers = [env.RPC_URL, env.RPC_URL_FALLBACK, env.RPC_URL_SECOND, env.X402_FACILITATOR_URL].filter((url) => url !== undefined);
+  const isLocal = localChain && env.NODE_ENV === "test" && chainServers.every(isLoopback);
+  /** Calls cost real money. Then every check of production applies, whatever NODE_ENV says, and it has to say production. */
+  const chargesOnMainnet = env.X402_ENFORCE && env.CHAIN_ID === ROBINHOOD_CHAIN_ID && !isLocal;
+  const strict = env.NODE_ENV === "production" || chargesOnMainnet;
+  const servesMainnet = serves !== undefined && env.CHAIN_ID === ROBINHOOD_CHAIN_ID;
+  const localOnly = servesMainnet && serves === "development" && env.NODE_ENV !== "production";
+  if (servesMainnet && !chargesOnMainnet) {
+    const mode = source.NODE_ENV ? env.NODE_ENV : "not set";
+    if (serves === "deployment" && env.NODE_ENV !== "production")
+      problems.push(`NODE_ENV: must be set to production for an API on ${chainName(ROBINHOOD_CHAIN_ID)}, and it is ${mode}. For development on this machine there is pnpm dev`);
+    if (serves === "development" && !source.NODE_ENV) problems.push(`NODE_ENV: must be set on ${chainName(ROBINHOOD_CHAIN_ID)}. For development on this machine, set it to development, as .env.example does`);
+  }
+  if (localOnly) {
+    const why = `because development on ${chainName(ROBINHOOD_CHAIN_ID)} is for this machine only. A public API needs NODE_ENV=production`;
+    if (!isLoopback(`http://${env.HOST.includes(":") ? `[${env.HOST}]` : env.HOST}`)) problems.push(`HOST: must be empty or 127.0.0.1, ${why}`);
+    if (env.PUBLIC_API_URL && !isLoopback(env.PUBLIC_API_URL)) problems.push(`PUBLIC_API_URL: must be empty or on this machine, ${why}`);
+    if (env.TRUST_PROXY_HOPS > 0) problems.push(`TRUST_PROXY_HOPS: must be 0, ${why}`);
+    // Some proxies cannot be told from a caller on this machine. Behind one, nothing that is signed here may pass for Kyro's.
+    for (const name of ["ORACLE_PRIVATE_KEY", "FREE_SIGNER_PRIVATE_KEY", "CHECKPOINT_PRIVATE_KEY"] as const)
+      if (env[name]) problems.push(`${name}: must be empty, because development on ${chainName(ROBINHOOD_CHAIN_ID)} signs with a temporary key only`);
+  }
+  if (chargesOnMainnet || (servesMainnet && env.NODE_ENV === "production")) {
+    if (isPublicEndpoint(env.RPC_URL, ROBINHOOD_CHAIN_ID))
+      problems.push(`RPC_URL: must be a server of your own on ${chainName(ROBINHOOD_CHAIN_ID)}, such as one from a dedicated RPC provider. Without a value it is the chain's public endpoint, which is not meant for production`);
+  }
+  if (servesMainnet && env.NODE_ENV === "production" && !env.X402_ENFORCE && !env.RPC_URL_FALLBACK)
+    problems.push(`RPC_URL_FALLBACK: must be set on ${chainName(ROBINHOOD_CHAIN_ID)}, to another provider than RPC_URL, because one provider alone would take the API down with it. The chain's public endpoint will do here`);
+  if (env.X402_ENFORCE && env.MAINTENANCE_INTERVAL_SECONDS > 30) problems.push("MAINTENANCE_INTERVAL_SECONDS: must be at most 30 with payments, because it also decides about refunds");
+  if (env.RPC_URL_FALLBACK) {
+    // Where money moves, a second provider has to check the first one, and not take its place.
+    if (env.X402_ENFORCE || env.CHECKPOINT_INTERVAL_SECONDS > 0) problems.push("RPC_URL_FALLBACK: must be empty with payments or checkpoints. It is for an API that only reads");
+    if (sameServer(env.RPC_URL, env.RPC_URL_FALLBACK) || (strict && provider(env.RPC_URL) === provider(env.RPC_URL_FALLBACK))) problems.push("RPC_URL_FALLBACK: must be another provider than RPC_URL, because it answers when that one does not");
+  }
+  // A wrong guess shows only once strangers have used up each other's limit, so there is none.
+  if (servesMainnet && env.NODE_ENV === "production" && !env.X402_ENFORCE && !source.TRUST_PROXY_HOPS && !env.CLIENT_IP_HEADER)
+    problems.push(`CLIENT_IP_HEADER or TRUST_PROXY_HOPS: set one on ${chainName(ROBINHOOD_CHAIN_ID)}, so that each visitor gets a limit of their own. On Railway, CLIENT_IP_HEADER=x-real-ip. Without any proxy, TRUST_PROXY_HOPS=0`);
+  if (env.CLIENT_IP_HEADER && env.TRUST_PROXY_HOPS > 0) problems.push("CLIENT_IP_HEADER and TRUST_PROXY_HOPS: set only one, because they answer the same question");
+  if (env.CHAIN_ID === ROBINHOOD_CHAIN_ID)
+    for (const name of ["DATABASE_URL", "WITNESS_DATABASE_URL"] as const) {
+      const problem = env[name] && databaseProblem(env[name], { isProduction: strict, isService: servesMainnet });
+      if (problem) problems.push(`${name}: ${problem}`);
+    }
+  if (chargesOnMainnet) {
+    if (env.NODE_ENV !== "production")
+      problems.push(`NODE_ENV: must be set to production for payments on ${chainName(ROBINHOOD_CHAIN_ID)}, and it is ${source.NODE_ENV ? env.NODE_ENV : "not set"}. To run without payments, set X402_ENFORCE=false. To test payments, use a test chain with a CHAIN_ID of its own`);
+    // Defaults are enough to read this chain, and not to take money on it.
+    if (!source.CHAIN_ID) problems.push(`CHAIN_ID: must be set to ${ROBINHOOD_CHAIN_ID} for payments on ${chainName(ROBINHOOD_CHAIN_ID)}, because its default does not count as a decision to charge there`);
+    if (env.USDG_ADDRESS !== profileOf(ROBINHOOD_CHAIN_ID)?.usdg) problems.push(`USDG_ADDRESS: is not the USDG of ${chainName(ROBINHOOD_CHAIN_ID)}. Leave it empty`);
+  }
   const corsOrigins = env.CORS_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean);
   for (const origin of corsOrigins)
-    if (!URL.canParse(origin) || new URL(origin).origin !== origin) problems.push("CORS_ORIGINS: each entry must be a bare origin such as https://example.com");
+    if (origin !== "*" && (!URL.canParse(origin) || new URL(origin).origin !== origin)) problems.push("CORS_ORIGINS: each entry must be a bare origin such as https://example.com, or * for a test environment that every website may call");
+  if (corsOrigins.includes("*") && strict) problems.push("CORS_ORIGINS: * is refused in production. Name the websites that may call");
   if (env.X402_ENFORCE) {
     if (!env.X402_PAY_TO) problems.push("X402_PAY_TO: required when X402_ENFORCE=true");
     if (!env.X402_FACILITATOR_URL === !env.X402_FACILITATOR_PRIVATE_KEY)
@@ -176,11 +297,23 @@ export function loadConfig(source: Record<string, string | undefined>): Config {
   if (env.CHECKPOINT_INTERVAL_SECONDS > 0 && !(env.REGISTRY_ADDRESS && (env.CHECKPOINT_PRIVATE_KEY ?? env.ORACLE_PRIVATE_KEY)))
     problems.push("CHECKPOINT_INTERVAL_SECONDS: needs REGISTRY_ADDRESS and ORACLE_PRIVATE_KEY or CHECKPOINT_PRIVATE_KEY");
   if (env.TIER_DISCOUNT_BPS.some((bps) => bps > 10_000)) problems.push("TIER_DISCOUNT_BPS: values cannot exceed 10000");
-  if (env.TIER_RATE_LIMITS.some((n) => n < 1)) problems.push("TIER_RATE_LIMITS: values must be positive");
-  if (env.RPC_URL_SECOND && (sameServer(env.RPC_URL, env.RPC_URL_SECOND) || (env.NODE_ENV === "production" && provider(env.RPC_URL) === provider(env.RPC_URL_SECOND))))
+  if (env.TIER_RATE_LIMITS.some((n, i, all) => n < 1 || (i > 0 && n <= (all[i - 1] as number)))) problems.push("TIER_RATE_LIMITS: values must be positive, and each tier must allow more than the one below");
+  problems.push(...mixedUp(env));
+  if (env.RPC_URL_SECOND && (sameServer(env.RPC_URL, env.RPC_URL_SECOND) || (strict && provider(env.RPC_URL) === provider(env.RPC_URL_SECOND))))
     problems.push("RPC_URL_SECOND: must be another provider than RPC_URL, because it checks what that one says");
-  if (env.NODE_ENV === "production") {
-    if (!env.ORACLE_PRIVATE_KEY) problems.push("ORACLE_PRIVATE_KEY: required in production");
+  if (strict) {
+    // Node then accepts every certificate, so https no longer shows who answers. Node looks for exactly this value.
+    if (env.CHAIN_ID === ROBINHOOD_CHAIN_ID && source.NODE_TLS_REJECT_UNAUTHORIZED === "0")
+      problems.push(`NODE_TLS_REJECT_UNAUTHORIZED: must not be 0 on ${chainName(ROBINHOOD_CHAIN_ID)}, because anybody on the way could then pass for the RPC provider, and false data would be signed here. Remove it. For a server whose certificate is from an authority of its own, set NODE_EXTRA_CA_CERTS to the file with that authority's certificate`);
+    // Over plain http, anybody on the way could read the token, change what gets signed here, or say that a payment was made.
+    const needHttps = [...(env.X402_ENFORCE || env.CHAIN_ID === ROBINHOOD_CHAIN_ID ? (["RPC_URL", "RPC_URL_FALLBACK", "RPC_URL_SECOND"] as const) : []), ...(env.X402_ENFORCE ? (["X402_FACILITATOR_URL"] as const) : [])];
+    for (const name of needHttps) if (env[name] && !env[name].startsWith("https://")) problems.push(`${name}: an https URL is required in production`);
+    if (env.CHAIN_ID === ROBINHOOD_CHAIN_ID && !env.X402_ENFORCE) {
+      if (!env.FREE_SIGNER_PRIVATE_KEY && (servesMainnet || !env.ORACLE_PRIVATE_KEY))
+        problems.push(`FREE_SIGNER_PRIVATE_KEY: required in production on ${chainName(ROBINHOOD_CHAIN_ID)} without payments. Make a new key for it, and never use the one that is meant for ORACLE_PRIVATE_KEY`);
+      if (servesMainnet && env.ORACLE_PRIVATE_KEY)
+        problems.push(`ORACLE_PRIVATE_KEY: must be empty on ${chainName(ROBINHOOD_CHAIN_ID)} without payments, so that the key for paid responses is never on a server that does not need it`);
+    } else if (!env.ORACLE_PRIVATE_KEY) problems.push("ORACLE_PRIVATE_KEY: required in production");
     if (env.X402_ENFORCE && !env.FREE_SIGNER_PRIVATE_KEY) problems.push("FREE_SIGNER_PRIVATE_KEY: required in production when X402_ENFORCE=true");
     if (env.CHECKER_URL && !env.CHECKER_URL.startsWith("https://")) problems.push("CHECKER_URL: an https URL is required in production");
     if (env.X402_ENFORCE && !env.KEEPER_URLS) problems.push("KEEPER_URLS: required in production when X402_ENFORCE=true, because no paid response counts without both keepers");
@@ -197,6 +330,7 @@ export function loadConfig(source: Record<string, string | undefined>): Config {
   return {
     env,
     corsOrigins,
+    localOnly,
     publicUrl: env.PUBLIC_API_URL ?? `http://localhost:${env.PORT}`,
     prices: {
       "/v1/normalize": toUnits(env.PRICE_NORMALIZE),
@@ -206,11 +340,11 @@ export function loadConfig(source: Record<string, string | undefined>): Config {
       "/v1/tx/decode": toUnits(env.PRICE_TX),
     },
     chain: {
-      chainId: env.CHAIN_ID, rpcUrl: env.RPC_URL, explorerUrl: env.EXPLORER_URL, usdg: env.USDG_ADDRESS, weth: env.WETH_ADDRESS,
+      chainId: env.CHAIN_ID, rpcUrl: env.RPC_URL, explorerUrl: env.EXPLORER_URL ?? null, usdg: env.USDG_ADDRESS, weth: env.WETH_ADDRESS ?? null,
       uniswapV2Factory: env.UNISWAP_V2_FACTORY, uniswapV3Factory: env.UNISWAP_V3_FACTORY, uniswapV4StateView: env.UNISWAP_V4_STATE_VIEW,
       aero: { slipstreamFactory: env.AERO_SLIPSTREAM_FACTORY, volatileFactory: env.AERO_VOLATILE_FACTORY },
       ramses: { v3Factory: env.RAMSES_V3_FACTORY, pairFactory: env.RAMSES_PAIR_FACTORY, dlmmFactory: env.RAMSES_DLMM_FACTORY },
-      equities: env.EQUITY_LISTINGS, timeoutMs: env.HTTP_TIMEOUT_MS,
+      equities: env.EQUITY_LISTINGS, timeoutMs: env.HTTP_TIMEOUT_MS, historyBlocks: env.WALLET_HISTORY_BLOCKS,
     },
   };
 }

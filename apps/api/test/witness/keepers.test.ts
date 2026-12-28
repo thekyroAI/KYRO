@@ -1,7 +1,7 @@
 // The keepers and the public register against whoever stole keys, forges messages, replays them, or brings back old records.
-// All keys are software keys, the chain is a local one, and the register is an unchanged CanonRegistry on it. So nothing here
+// All keys are software keys, the chain is a local one, and the register is an unchanged KyroRegistry on it. So nothing here
 // shows that production is protected: see M11 in docs/READINESS.md.
-import { type Bundle, type KeeperAnswer, type Release, ZERO_HASH, canonicalJson, contentHash, paymentId, randomNonce, readRegister, recoverResponse, sealText, tagOf, journalTypedData } from "@canon/core";
+import { type Bundle, type KeeperAnswer, type Release, ZERO_HASH, canonicalJson, contentHash, paymentId, randomNonce, readRegister, recoverResponse, sealText, tagOf, journalTypedData } from "@kyro/core";
 import type { Hex, LocalAccount } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { accounts } from "../harness.js";
@@ -102,7 +102,7 @@ describe.skipIf(!HAS_CLUSTERS)("the keepers", () => {
       expect(why(await first().respond({ ...bundle, apiSignature }, sealed))).toMatch(/API did not propose/);
     }
     // A signature under a proposal is none under a receipt, and so on.
-    const asReceipt = await accounts.oracle.signTypedData({ ...journalTypedData("Proposal", lab.place, bundle.proposal), domain: { name: "CANON", version: "3", chainId: 4663 } } as never);
+    const asReceipt = await accounts.oracle.signTypedData({ ...journalTypedData("Proposal", lab.place, bundle.proposal), domain: { name: "Kyro", version: "3", chainId: 4663 } } as never);
     expect(why(await first().respond({ ...bundle, apiSignature: asReceipt }, sealed))).toMatch(/API did not propose/);
     expect(why(await first().respond(bundle, `${sealed}AAAA`))).toMatch(/another text/);
     expect(why(await second().respond(bundle, sealed))).toMatch(/first keeper decides/);
@@ -110,7 +110,7 @@ describe.skipIf(!HAS_CLUSTERS)("the keepers", () => {
     expect(why(await first().respond(bundle, sealed))).toBe("recorded");
   }, 90_000);
 
-  it("the API and the checker together cannot sell what was not paid for, or not for its price, or not to CANON", async () => {
+  it("the API and the checker together cannot sell what was not paid for, or not for its price, or not to Kyro", async () => {
     const real = await lab.payOne();
     const never = { ...(await lab.authorize()), transaction: real.transaction } as Paid;
     const cases: [string, Paid, RegExp][] = [

@@ -74,6 +74,8 @@ export const calls = pgTable("calls", {
   issuedAt: integer("issued_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
   createdAt: integer("created_at").notNull(),
+  /** What kind of source the data came from. Null for a response from before this was recorded. */
+  sourceType: text("source_type"),
   isStale: boolean("is_stale").notNull(),
   latencyMs: integer("latency_ms").notNull(),
   paymentId: text("payment_id").unique().references(() => payments.id),

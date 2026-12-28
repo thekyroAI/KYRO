@@ -42,9 +42,18 @@ contract MockFeed {
     }
 }
 
-contract MockV2Pair {
-    /// @dev Real pairs have this too. The API uses it to tell a pool address from a token address.
-    address public constant token0 = address(1);
+/// @dev Every real pool names its two tokens and its factory. The API lists a pool only if they are the right ones.
+abstract contract MockIdentity {
+    address public token0;
+    address public token1;
+    address public factory;
+
+    function identify(address a, address b, address factory_) external {
+        (token0, token1, factory) = (a, b, factory_);
+    }
+}
+
+contract MockV2Pair is MockIdentity {
     uint112 private immutable _reserve0;
     uint112 private immutable _reserve1;
 
@@ -57,7 +66,7 @@ contract MockV2Pair {
     }
 }
 
-contract MockV3Pool {
+contract MockV3Pool is MockIdentity {
     uint160 private immutable _sqrtPriceX96;
     uint128 public immutable liquidity;
 
@@ -73,7 +82,7 @@ contract MockV3Pool {
 }
 
 /// @dev Aero's slot0 has no fee protocol field, so it returns one value fewer than Uniswap v3.
-contract MockAeroPool {
+contract MockAeroPool is MockIdentity {
     uint160 private immutable _sqrtPriceX96;
     uint128 public constant liquidity = 77;
     uint24 public constant fee = 138;
@@ -128,12 +137,18 @@ contract MockRamsesPairFactory {
 
 contract MockDlmmPool {
     address public immutable getTokenX;
+    address public getTokenY;
+    address public getFactory;
     uint256 private immutable _price;
     uint128 private immutable _x;
     uint128 private immutable _y;
 
     constructor(address tokenX, uint256 price, uint128 x, uint128 y) {
         (getTokenX, _price, _x, _y) = (tokenX, price, x, y);
+    }
+
+    function identify(address, address tokenY, address factory_) external {
+        (getTokenY, getFactory) = (tokenY, factory_);
     }
 
     function getActiveId() external pure returns (uint24) {
@@ -239,7 +254,7 @@ contract MockWallet {
     }
 }
 
-/// The parts of a multisig wallet that CANON's refund tool relies on. Signatures are 65 bytes each, in the order of their owners' addresses.
+/// The parts of a multisig wallet that Kyro's refund tool relies on. Signatures are 65 bytes each, in the order of their owners' addresses.
 contract MockMultisig {
     address[] private _owners;
     uint256 public getThreshold;

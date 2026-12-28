@@ -35,7 +35,7 @@ export class Server {
     return join(this.base, this.name);
   }
   static async create(settings: string[] = []): Promise<Server> {
-    const base = mkdtempSync("/tmp/canon-pg-");
+    const base = mkdtempSync("/tmp/kyro-pg-");
     const { uid, gid } = (await user()) as { uid?: number; gid?: number };
     mkdirSync(join(base, "archive"));
     if (uid !== undefined) for (const dir of [base, join(base, "archive")]) chownSync(dir, uid, gid as number);

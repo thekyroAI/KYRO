@@ -1,4 +1,4 @@
-import { type KeeperClient, MAX_BATCH, type OperatorList, registerAbi, registerCall } from "@canon/core";
+import { type KeeperClient, MAX_BATCH, type OperatorList, registerAbi, registerCall } from "@kyro/core";
 import { type Account, type Address, type Chain, type Hex, type PublicClient, type Transport, type WalletClient, isAddressEqual } from "viem";
 import type { Keeper, Log } from "./keeper.js";
 

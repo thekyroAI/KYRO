@@ -1,6 +1,6 @@
 // What the chain says against a decision: finding a false one, putting it right, and what owners of the refund wallet check.
 import { writeFileSync } from "node:fs";
-import { listText, usdgCode, type OperatorList } from "@canon/core";
+import { listText, usdgCode, type OperatorList } from "@kyro/core";
 import { type Hex, concat, createWalletClient, http } from "viem";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { refundNonce } from "../../src/refunds.js";

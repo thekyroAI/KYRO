@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { type CanonicalEnvelope, receiptLeaf, unixSeconds, verifyCorrection, verifyEnvelopePayment } from "@canon/core";
+import { type CanonicalEnvelope, receiptLeaf, unixSeconds, verifyCorrection, verifyEnvelopePayment } from "@kyro/core";
 import { type Hex, zeroHash } from "viem";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startFacilitator } from "../facilitator.js";
@@ -16,7 +16,7 @@ let paid: Record<string, string>;
 beforeAll(async () => {
   chain = await startChain();
   facilitator = await startFacilitator(chain.rpcUrl, key(4), "facilitator-token");
-  paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "facilitator-token", TIER_RATE_LIMITS: "9000,9000,9000,9000" };
+  paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "facilitator-token", TIER_RATE_LIMITS: "9000,9001,9002,9003" };
 }, 60_000);
 afterAll(() => {
   facilitator?.close();
@@ -31,7 +31,7 @@ const newPayer = async (units = 0n) => {
 const rows = (api: Api) => api.store.db.select().from(api.store.t.payments);
 const now = () => Math.floor(Date.now() / 1000);
 
-describe("R2: payments that cannot be taken must not cost CANON lasting work", () => {
+describe("R2: payments that cannot be taken must not cost Kyro lasting work", () => {
   /** Costs the caller nothing, because there is no such transaction to decode. */
   const NO_SUCH_TX = `/v1/tx/decode?hash=0x${"ab".repeat(32)}`;
 
@@ -156,7 +156,7 @@ describe("R3: a reorganization must not leave the envelope, receipt and checkpoi
     await api.service.maintain();
     return api.service.checkpoints.commit();
   };
-  const receiptOf = async (api: Api, r: Awaited<ReturnType<typeof send>>) => (await send(api, {}, `/v1/receipts/${r.headers.get("x-canon-receipt")}`)).body;
+  const receiptOf = async (api: Api, r: Awaited<ReturnType<typeof send>>) => (await send(api, {}, `/v1/receipts/${r.headers.get("x-kyro-receipt")}`)).body;
 
   it("a payment that moved to another transaction after its response was signed", async () => {
     const api = await startApi({ ...paid, REGISTRY_ADDRESS: chain.registry });
@@ -174,7 +174,7 @@ describe("R3: a reorganization must not leave the envelope, receipt and checkpoi
       // It was paid for, and the receipt says where, and that the envelope names another transaction.
       const receipt = await receiptOf(api, served);
       expect(receipt.payment).toMatchObject({ status: "paid", final: true, transactionHash: landed, signedTransactionHash: signed });
-      // The oracle signed a correction, which anyone can check without asking CANON, and which is what goes on the chain.
+      // The oracle signed a correction, which anyone can check without asking Kyro, and which is what goes on the chain.
       const { correction } = receipt.payment;
       expect(await verifyCorrection(served.body, correction, accounts.oracle.address)).toEqual({ valid: true, paymentTransactionHash: landed, reason: null });
       expect(await verifyEnvelopePayment({ attestation: correction }, chain.test, { asset: USDG, payTo: chain.vault, payer: accounts.payer.address, amount: PRICE })).toMatchObject({ status: "confirmed" });
@@ -214,7 +214,7 @@ describe("R3: a reorganization must not leave the envelope, receipt and checkpoi
       expect(await receiptOf(api, served)).toMatchObject({ payment: { status: "reversed" }, checkpointProof: { status: "excluded", reason: expect.stringMatching(/undone/) } });
       expect(checkpoint).toBeNull();
       // Its leaf is still that of the envelope, never one that says the call was free.
-      const row = await api.store.findReceipt({ id: served.headers.get("x-canon-receipt") as string });
+      const row = await api.store.findReceipt({ id: served.headers.get("x-kyro-receipt") as string });
       expect(leafOf(row!)).toBe(leafOfEnvelope(served.body));
     } finally {
       await api.close();

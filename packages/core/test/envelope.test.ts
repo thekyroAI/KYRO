@@ -11,7 +11,7 @@ import { signAttestation, signEnvelope } from "../src/sign.js";
 import { ReplayGuard, attestationTypedData, checkAttestation, hashPayload, verifyCanonicalEnvelope, verifyCorrection } from "../src/verify.js";
 import { contentHash } from "../src/authority.js";
 import { canonicalJson } from "../src/json.js";
-import { LEGACY_VERSION, checkLegacyAttestation, verifyArchived } from "../src/legacy.js";
+import { LEGACY_FORMATS, LEGACY_VERSIONS, checkLegacyAttestation, verifyArchived } from "../src/legacy.js";
 
 const account = privateKeyToAccount(`0x${"11".repeat(32)}`);
 const other = privateKeyToAccount(`0x${"22".repeat(32)}`);
@@ -265,34 +265,68 @@ describe("envelope formats", () => {
     expect(Object.keys(attestationSchema.shape)).toEqual(["chainId", "signer", "payloadHash", "nonce", "paymentTransactionHash", "paymentAuthorizationNonce", "issuedAt", "expiresAt", "signature"]);
     expect(Object.keys(await sign(quote()))).toEqual(Object.keys(envelopeSchema.shape));
   });
-  // CanonRegistry.t.sol asserts the same digests and signatures.
-  it("still reads canon/2, by the vectors shared with CanonRegistry.t.sol, and never takes it for canon/3", async () => {
-    const old = async (paid: typeof payment | null) => {
-      const { attestation: { signature: _, ...unsigned }, ...payload } = await sign(quote(), paid);
-      const before = { ...payload, schemaVersion: LEGACY_VERSION } as unknown as CanonicalPayload;
-      const attestation = { ...unsigned, payloadHash: hashPayload(before) };
-      const typed = attestationTypedData(payload.endpoint, attestation, { name: "CANON", version: "2", chainId: 4663 });
-      return { digest: hashTypedData(typed as never), envelope: { ...before, attestation: { ...attestation, signature: await account.signTypedData(typed as never) } } };
-    };
-    const [paid, free] = [await old(payment), await old(null)];
-    expect([paid.envelope.attestation.payloadHash, paid.digest, paid.envelope.attestation.signature, free.digest, free.envelope.attestation.signature]).toEqual([
+  const old = async (version: (typeof LEGACY_VERSIONS)[number], paid: typeof payment | null) => {
+    const { attestation: { signature: _, ...unsigned }, ...payload } = await sign(quote(), paid);
+    const before = { ...payload, schemaVersion: version } as unknown as CanonicalPayload;
+    const attestation = { ...unsigned, payloadHash: hashPayload(before) };
+    const typed = attestationTypedData(payload.endpoint, attestation, LEGACY_FORMATS[version].signing);
+    return { digest: hashTypedData(typed as never), envelope: { ...before, attestation: { ...attestation, signature: await account.signTypedData(typed as never) } } };
+  };
+  const vectors = ({ digest, envelope }: { digest: string; envelope: CanonicalEnvelope }) => [envelope.attestation.payloadHash, digest, envelope.attestation.signature];
+  // KyroRegistry.t.sol asserts the same digests and signatures.
+  it("signs what KyroRegistry.t.sol checks", async () => {
+    const [paid, free] = [await sign(quote()), await sign(quote(), null)];
+    expect([vectors({ digest: digestOf(paid), envelope: paid }), vectors({ digest: digestOf(free), envelope: free })]).toEqual([
+        [
+          "0xc5a8ac1ed1f170a867186ad4e24336c62942b41c209f1ef1520d607ab740f296",
+          "0x4e06e891748f1333119990b17ac99e2a1570d192cadc9df8070731cffffd0d4a",
+          "0xf4ab8911629b66911a03af45e05e76f0e1824dd9047b129ae46165879700273548362815c194ea2e55835c239bd156756f83cdfcfd1a0121972d687c996f31511b",
+        ],
+        [
+          "0xc5a8ac1ed1f170a867186ad4e24336c62942b41c209f1ef1520d607ab740f296",
+          "0x8214defaa1b203f12daca6482a994dd20f8ccb64d8aaf67cf81ecc0131fee45a",
+          "0x8c891c839c19813c81f3e3b28a8d2270791d2239efa855dcb48bff8a40f978d9045ab58e42a4efe291cc9e6bc8a60e778af2676b7ab72612d93b6245e1e9a2221b",
+        ],
+      ]);
+  });
+  it("still reads canon/2 and canon/3, by vectors from when they were current, and never takes them for the current format", async () => {
+    const [paid, free] = [await old("canon/2", payment), await old("canon/2", null)];
+    expect([...vectors(paid), ...vectors(free).slice(1)]).toEqual([
       "0x4008673afb3085147ad5ba8377a3626c315fc4c6585325e4def9292aae292039",
       "0x0b888ffe05a5b56bc4b4d49139f9767d6aa68ec3d7d14c13cbaa2d71234e8748",
       "0xb3b5d6ee6045ae61ec4dc176bbf18662dc488b5faaaccc79edfa6162e87097467b42b81a935f3e691387b6d3639c9928104278663c2bf357ff5777bc2a5fff361c",
       "0xd3e5e4c8426ef2b309c031b05a6780438c40b88b9a692f9052810a0cf0aeab03",
       "0x97c0e9a9bfb94a27ee00131b8cfd0a47fe0aa7681b586db0bb49f13c967b3042023d21d8fb722fb953ffd1d31c3fa37a37101d60f1c5d740cf622d4195c8be621c",
     ]);
-    for (const { envelope } of [paid, free]) {
+    const [third, thirdFree] = [await old("canon/3", payment), await old("canon/3", null)];
+    // Made by the code of commit 1abfffb, before the rename.
+    expect([vectors(third), vectors(thirdFree)]).toEqual([
+      [
+        "0x4e401685c29f8d363d00130a6f3a9e05798c03ed5eadddba5d78641813b8be6a",
+        "0x1812a65bc4716e28e2c024ac5c5f8aa4ffe59a829526d4988ae696458d6661ca",
+        "0xd69c562a61ffc5dfe14f8496f42b65c8237ed6939c25563059cdb90fac462c9f134a68ad96beeb0997998230cd63c6f0f69837ca51a20c6e649263cf11b916311b",
+      ],
+      [
+        "0x4e401685c29f8d363d00130a6f3a9e05798c03ed5eadddba5d78641813b8be6a",
+        "0x1115e0e54fb2733a4a8aa1cf27761fec310a9f9c3801bbf6216f4b88ca0e41d3",
+        "0xe120603e2beab740a54316c2e05fe83d871c19f9c18a3788c908757fbefbbef756062f1d26d353a338cd4cd4ab87216cf30fee4c4d7b56261763b67d2043dae21c",
+      ]
+    ]);
+    for (const { envelope } of [paid, free, third, thirdFree]) {
       expect(await checkLegacyAttestation(envelope, account.address, { now })).toMatchObject({ valid: true });
       expect((await check(envelope)).checks.schema).toBe(false);
       // Not even if it says that it is a new one.
-      expect((await check({ ...envelope, schemaVersion: "canon/3" })).valid).toBe(false);
+      expect((await check({ ...envelope, schemaVersion: "kyro.v1" })).valid).toBe(false);
     }
+    // What stood beside a canon/3 response is not part of what was signed. Nothing else had such a part.
+    expect((await checkLegacyAttestation({ ...third.envelope, release: {} }, account.address, { now })).valid).toBe(true);
+    expect((await checkLegacyAttestation({ ...paid.envelope, release: {} }, account.address, { now })).valid).toBe(false);
+    expect((await checkLegacyAttestation({ ...third.envelope, schemaVersion: "canon/2" }, account.address, { now })).valid).toBe(false);
     expect((await checkLegacyAttestation(await sign(quote()), account.address, { now })).checks.schema).toBe(false);
 
     // An old response counts as a record only if the archive has both its signer and its signature. Each is refused by itself.
     const lookUp = (envelope: typeof paid.envelope, signers: string[], responses: string[]) => {
-      const text = canonicalJson({ format: "CANON archive/1", deployment: "d", chainId: 4663, responses, signers: signers.map((s) => s.toLowerCase()), decisions: [] });
+      const text = canonicalJson({ format: "KYRO archive/1", deployment: "d", chainId: 4663, responses, signers: signers.map((s) => s.toLowerCase()), decisions: [] });
       return verifyArchived(envelope, { text, hash: contentHash(text) });
     };
     const listed = [contentHash(paid.envelope.attestation.signature)];

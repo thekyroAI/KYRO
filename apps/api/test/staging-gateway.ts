@@ -1,6 +1,8 @@
 /**
  * The one door of the staging stack. Everything else listens on this machine only.
  *   /       the website       /api/   the API and its MCP server       /rpc   the test chain, without anvil's own commands
+ *   /v1/*, /mcp, /health, /openapi.json and /llms.txt are the API's as well, as POST /verify is.
+ *   /api/demo/fund   gives a new test wallet a few worthless test tokens to pay with
  *
  * With `password`, nobody gets anything without it. With `public`, visitors get the website and what its pages need, within
  * limits. Whatever is not named here still needs the password.
@@ -8,26 +10,26 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type ServerResponse, createServer, request as forward } from "node:http";
 import { BlockList, isIP } from "node:net";
-import { TRANSFER_WITH_AUTHORIZATION } from "@canon/core/pay";
-import { type Address, type Hex, type LocalAccount, getAddress, isAddressEqual } from "viem";
+import { type Address, type Hex, getAddress, isAddress, zeroAddress } from "viem";
 import { callerOf } from "../src/callers.js";
 
 /** Where the parts of the stack listen. Until they are known, visitors see that it is starting. */
 export interface Targets { web: string; api: string; rpc: string }
 /**
- * The website pays with a key that every visitor can read. So it gets one whose address has nothing: a ticket, that only
- * asks for a payment. The wallet that pays signs here, and its key never leaves this process.
+ * Gives worthless test tokens to an address. Every visitor pays with a wallet of their own, whose key was made in their browser
+ * and stays there, so whoever signed a payment is also who pays it on the chain. The key that gives the tokens stays here.
  */
-export interface DemoWallet { ticket: Address; payer: LocalAccount; chainId: number; asset: Address; vault: Address; most: bigint }
+export type Faucet = (address: Address) => Promise<{ transactionHash: Hex | null; amount: string }>;
 export interface GatewayOptions extends Partial<Targets> {
-  host: string; port: number; password: string | null; access?: "password" | "public"; wallet?: DemoWallet; limits?: Partial<typeof LIMITS>;
+  host: string; port: number; password: string | null; access?: "password" | "public"; faucet?: Faucet; limits?: Partial<typeof LIMITS>;
   /** What a visitor may read on the chain: calls to the register, and the events of both. */
   contracts?: { register: Address; token: Address };
 }
 
-/** A minute, for one visitor and for all together. People in one office are often one visitor. The last one is for a day. */
+/** A minute, for one visitor and for all together. People in one office are often one visitor. The last two are for a day. */
 export const LIMITS = {
-  page: [600, 3000], read: [300, 1200], call: [60, 240], pay: [12, 40], chain: [600, 2400], guess: [10, 300], payDaily: [300, 1500],
+  // Not below what the API gives its highest tier here, or that tier would not get what the API says.
+  page: [600, 3000], read: [300, 1200], call: [300, 900], pay: [12, 40], fund: [3, 20], chain: [600, 2400], guess: [10, 300], payDaily: [300, 1500], fundDaily: [60, 1000],
 } satisfies Record<string, [number, number]>;
 type Limit = keyof typeof LIMITS;
 const MINUTE = 60_000;
@@ -40,7 +42,7 @@ export class Limiter {
   constructor(private readonly limits: Record<Limit, [number, number]>, private readonly now: () => number = Date.now) {}
   #at(limit: Limit) {
     let count = this.#counts.get(limit);
-    if (!count || count.until <= this.now()) this.#counts.set(limit, (count = { until: this.now() + (limit === "payDaily" ? DAY : MINUTE), all: 0, each: new Map() }));
+    if (!count || count.until <= this.now()) this.#counts.set(limit, (count = { until: this.now() + (limit.endsWith("Daily") ? DAY : MINUTE), all: 0, each: new Map() }));
     return count;
   }
   /** The seconds to wait, or 0 if there is room for `n` more. */
@@ -115,7 +117,9 @@ export function visitorRpcProblem(call: unknown, contracts: GatewayOptions["cont
   const names = (allowed: string[]) => isObject(first) && Object.keys(first).every((name) => allowed.includes(name));
   const isOne = (...of: (Address | undefined)[]) => isObject(first) && of.some((a) => a && a.toLowerCase() === String(first.to ?? first.address).toLowerCase());
   if (method === "eth_getBlockByNumber" && second !== false) return closed;
-  if (method === "eth_call" && !(names(["to", "data"]) && isOne(contracts?.register) && String((first as { data?: unknown }).data).length <= 1_000)) return closed;
+  // Of the token only a balance, so that a test wallet can see whether it needs more test tokens.
+  const isRead = isOne(contracts?.register) || (isOne(contracts?.token) && /^0x70a08231[0-9a-f]{64}$/i.test(String((first as { data?: unknown }).data)));
+  if (method === "eth_call" && !(names(["to", "data"]) && isRead && String((first as { data?: unknown }).data).length <= 1_000)) return closed;
   if (method === "eth_getLogs" && !(names(["address", "topics", "fromBlock", "toBlock"]) && isOne(contracts?.register, contracts?.token))) return closed;
   return null;
 }
@@ -133,6 +137,9 @@ export function isAllowed(header: string | undefined, password: string | null): 
 type Sent = { status: number; code: string; message: string; wait?: number };
 /** In the shape of the API's own errors, so that the website shows the message. Never one for which a browser asks its visitor for a password. */
 const refuse = (response: ServerResponse, { status, code, message, wait }: Sent) => {
+  // A page of another website has to be able to read why, as it can read every other answer of the API.
+  response.setHeader("access-control-allow-origin", "*");
+  response.setHeader("access-control-expose-headers", "Retry-After");
   if (wait) response.setHeader("retry-after", String(wait));
   response.setHeader("cache-control", "no-store");
   json(response, status, { error: { code, message } });
@@ -145,21 +152,21 @@ const json = (response: ServerResponse, status: number, body: unknown) => respon
 /** Looks like the website, but brings everything along, because nothing else can be loaded yet. The symbol is the one in the website's logo.tsx. */
 const SYMBOL = "M723.3 738.7C628.5 757.2 531.3 701.4 486.3 619.6C441.4 538.3 448.2 431.3 452.4 330.4C454.4 279.7 455.9 230.5 471.4 186.8C486.6 143.7 515.5 105.9 552.7 78.8C590.4 51.3 636.7 34.9 685.4 35.2C733.4 35.4 783.9 51.8 815.5 86.6C847.6 121.9 860.4 176.1 844.8 217.4C829.3 258.7 785.3 287.2 741.9 305.4C698.3 323.6 655.2 331.3 606.6 343.8C582.7 350 557.4 357.2 544.2 373.8C537.6 382.1 534.1 392.7 538.6 400.6C543.2 408.5 555.8 413.6 567.9 418.2C617 436.9 656.7 445.9 702.4 459.3C747.5 472.4 798.4 489.8 826.3 526.1C854.5 562.9 858.9 619.3 837.4 661.2C816.3 702.5 770.1 729.6 723.3 738.7ZM191.7 777C145.6 778.1 98.8 768.9 63.5 742.7C28.1 716.5 4.2 673.4 1.3 628.5C-1.7 583.7 16.2 537.1 42.4 501.6C55.7 483.6 71.2 468.5 84.6 450.7C97.7 433.4 109 413.7 110.4 394.3C113.5 355 76.3 317.4 47.2 281.7C32.5 263.7 19.8 246.2 11.5 225.1C3.3 204.5 -0.7 180.5 0.1 157.6C1.8 111.2 23.7 69.1 57.7 41.4C91.2 14.1 136.6 0.9 181.9 0C227.9 -0.8 273.8 11 308.5 38.5C343.1 66 366.5 109.3 368.9 153C371.3 196.7 352.8 240.9 325.7 276.3C312 294.2 296 309.8 282.5 327.4C269.3 344.5 258.4 363.5 257.3 382.8C256.3 402.6 265.7 422.8 278.9 441.6C291.6 460 307.9 477.2 321.2 495.2C334.9 513.7 345.6 533.1 353.6 553.3C361.4 573.1 366.6 593.7 366.9 615.1C367.6 658.6 348.2 705.6 315.8 735C283.3 764.3 237.9 775.8 191.7 777ZM821 388.5a52.7 52.7 0 1 0 105.4 0a52.7 52.7 0 1 0 -105.4 0Z";
 const STARTING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="3">
-<title>TEST | KYRO is starting</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:18px;background:#f4f4f0;font:16px/1.55 system-ui,sans-serif}
+<title>TEST | Kyro is starting</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:18px;background:#f4f4f0;font:16px/1.55 system-ui,sans-serif}
 main{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end;width:min(1000px,100%);min-height:min(600px,calc(100vh - 36px));padding:clamp(24px,4vw,40px);border:8px solid #fff;border-radius:26px;color:#e3eadc;background:#fff;box-shadow:0 44px 60px -34px #101a1242}
 main::before{content:"";position:absolute;inset:0;z-index:-2;background:radial-gradient(70% 96% at 2% 102%,#11221a 0,#1b3122 40%,#2f472b 60%,#51703a 70%,#a9cf68 77%,#dbf592 85%,#effbcd 92%,#fff0 100%)}
 .dial{position:absolute;z-index:-1;left:46%;top:30%;width:97%}.hand{transform-origin:433px 433px;animation:s 6s linear infinite}h1{margin:0;color:#fff;font-size:clamp(2rem,5vw,3.4rem);font-weight:350;letter-spacing:-.045em;line-height:1.12}p{margin:12px 0 0;max-width:25em}
 @media(max-width:700px){main::before{background:radial-gradient(240% 74% at 0 103%,#11221a 0,#1b3122 44%,#2f472b 66%,#51703a 76%,#a9cf68 83%,#dbf592 90%,#fff0 100%)}.dial{z-index:-3;left:14%;top:12%;width:150%}}
 @keyframes s{to{transform:rotate(1turn)}}@media(prefers-reduced-motion:reduce){.hand{animation:none}}</style></head>
 <body><main role="status"><svg class="dial" viewBox="0 0 866 866" aria-hidden="true" fill="none"><circle cx="433" cy="433" r="432" fill="#fcfdf8" stroke="#dde1d3"/><circle cx="433" cy="433" r="364" stroke="#3b4a3a" stroke-opacity=".4" stroke-width="18" pathLength="540" stroke-dasharray=".16 .84"/><circle cx="433" cy="433" r="362" stroke="#1d2a1f" stroke-width="32" pathLength="36" stroke-dasharray=".016 .984" stroke-dashoffset=".008"/><circle cx="433" cy="433" r="316" fill="#e8efd6"/><path class="hand" d="M433 117V29" stroke="#8fcf0d" stroke-width="2.5"/></svg>
-<div><svg height="28" viewBox="0 0 926.4 777.1" role="img" aria-label="KYRO" style="display:block;margin-bottom:18px"><path fill="#B7F51A" d="${SYMBOL}"/></svg><h1>KYRO is starting</h1><p>The demo sleeps when nobody uses it. It is ready in under a minute, and this page opens it by itself.</p></div></main></body></html>`;
+<div><svg height="28" viewBox="0 0 926.4 777.1" role="img" aria-label="Kyro" style="display:block;margin-bottom:18px"><path fill="#B7F51A" d="${SYMBOL}"/></svg><h1>Kyro is starting</h1><p>The demo sleeps when nobody uses it. It is ready in under a minute, and this page opens it by itself.</p></div></main></body></html>`;
 function starting(incoming: IncomingMessage, response: ServerResponse): void {
   response.setHeader("retry-after", "3");
-  if (!/\btext\/html\b/.test(incoming.headers.accept ?? "")) return refuse(response, { status: 503, code: "STARTING", message: "KYRO is starting. Try again in a moment", wait: 3 });
+  if (!/\btext\/html\b/.test(incoming.headers.accept ?? "")) return refuse(response, { status: 503, code: "STARTING", message: "Kyro is starting. Try again in a moment", wait: 3 });
   response.writeHead(503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" }).end(STARTING);
 }
 
-const VISITOR_HEADERS = /^(host|accept|accept-language|accept-encoding|content-type|user-agent|if-none-match|if-modified-since|range|rsc|next-router-[a-z-]+|next-url|origin|payment-signature|x-canon-retrieval-nonce)$/;
+const VISITOR_HEADERS = /^(host|accept|accept-language|accept-encoding|content-type|user-agent|if-none-match|if-modified-since|range|rsc|next-router-[a-z-]+|next-url|origin|access-control-request-(method|headers)|payment-signature|x-kyro-(retrieval-nonce|nonce|wallet|timestamp|signature)|mcp-(protocol-version|session-id))$/;
 interface Passing { body?: string | null; headers?: Record<string, string>; visitor?: string }
 function pass(incoming: IncomingMessage, response: ServerResponse, target: string, path: string, { body, headers: more, visitor }: Passing = {}): void {
   const to = new URL(target);
@@ -221,43 +228,38 @@ async function rpc(incoming: IncomingMessage, response: ServerResponse, target: 
 
 /** The endpoints that take a payment. */
 const PAID: Record<string, string> = { "/api/v1/normalize": "POST", "/api/v1/quote": "GET", "/api/v1/dex/liquidity": "GET", "/api/v1/wallet/state": "GET", "/api/v1/tx/decode": "GET" };
-const READ = /^\/api\/(v1\/(stats|operators|oracle\/info|receipts(\/[\w-]{1,64})?)|openapi\.json|llms\.txt)$/;
+const READ = /^\/api\/(health|v1\/(stats|operators|oracle\/info|receipts(\/[\w-]{1,64})?)|openapi\.json|llms\.txt)$/;
 const MAX_VISITOR_BYTES = 128 * 1024;
 
-type Authorization = Record<"from" | "to" | "value" | "validAfter" | "validBefore" | "nonce", string>;
-/**
- * Has the wallet sign what the ticket asks for, and nothing else than a small payment to this stack's own vault on the test
- * chain. The nonce stays, so the page still gets the response to its own request. The same request gives the same
- * signature again, so asking twice cannot pay twice. Null if it is not the ticket that asks.
- */
-export async function payFor(header: string, wallet: DemoWallet): Promise<string | Sent | null> {
-  const wrong: Sent = { status: 400, code: "INVALID_REQUEST", message: "This is not a payment that the demo's test wallet makes" };
-  let payment: { payload?: { authorization?: Authorization }; accepted?: Record<string, unknown> };
-  try {
-    payment = JSON.parse(Buffer.from(header, "base64").toString("utf8"));
-  } catch {
-    return wrong;
-  }
-  const asked = payment?.payload?.authorization;
-  if (!isObject(asked) || !isObject(payment.accepted)) return wrong;
-  if (String(asked.from).toLowerCase() !== wallet.ticket.toLowerCase()) return null;
-  const { chainId, asset, vault, most, payer } = wallet;
-  const number = (text: unknown) => (typeof text === "string" && /^\d{1,20}$/.test(text) ? BigInt(text) : null);
-  const [value, validAfter, validBefore] = [number(asked.value), number(asked.validAfter), number(asked.validBefore)];
-  const { network, asset: token, payTo, extra } = payment.accepted;
-  const same = (a: unknown, b: Address) => typeof a === "string" && /^0x[0-9a-fA-F]{40}$/.test(a) && isAddressEqual(a as Address, b);
-  const { name, version } = (isObject(extra) ? extra : {}) as { name?: unknown; version?: unknown };
-  if (value === null || value < 1n || value > most || validAfter !== 0n || validBefore === null || !/^0x[0-9a-f]{64}$/i.test(String(asked.nonce))) return wrong;
-  if (network !== `eip155:${chainId}` || !same(token, asset) || !same(payTo, vault) || !same(asked.to, vault) || typeof name !== "string" || typeof version !== "string") return wrong;
-  const message = { from: getAddress(payer.address), to: getAddress(vault), value, validAfter, validBefore, nonce: asked.nonce as Hex };
-  const signature = await payer.signTypedData({ domain: { name, version, chainId, verifyingContract: getAddress(asset) }, types: TRANSFER_WITH_AUTHORIZATION, primaryType: "TransferWithAuthorization", message });
-  const authorization = { ...message, value: String(value), validAfter: "0", validBefore: String(validBefore) };
-  return Buffer.from(JSON.stringify({ ...payment, payload: { signature, authorization } })).toString("base64");
+/** What an MCP client may ask without the password. The rest of the protocol is not in use here. */
+const MCP_METHODS = /^(initialize|ping|tools\/(list|call)|notifications\/[\w/]{1,40})$/;
+const PAYMENT_META = "x402/payment";
+/** Everything but a document that comes along makes this server fetch something from the internet. */
+const bringsItsDocument = (input: unknown) => isObject(input) && typeof input.content === "string" && ["url", "cik", "ticker"].every((name) => !(name in input));
+const NO_FETCHING: Sent = { ...CLOSED, message: "The public demo reads only a document that you paste. Fetching one from an address or from the SEC is not available" };
+
+/** One request of an MCP client: refused, free, or with a payment. */
+export function mcpRequest(body: unknown): Sent | { isPaid: boolean } {
+  if (Array.isArray(body)) return { status: 400, code: "INVALID_REQUEST", message: "Batches are not supported. Send requests one at a time" };
+  if (!isObject(body) || typeof body.method !== "string" || !MCP_METHODS.test(body.method)) return CLOSED;
+  if (body.method !== "tools/call") return { isPaid: false };
+  const { name, arguments: input, _meta: meta } = isObject(body.params) ? body.params : {};
+  if (name === "kyro_normalize" && !bringsItsDocument(input)) return NO_FETCHING;
+  return { isPaid: isObject(meta) && meta[PAYMENT_META] !== undefined };
+}
+
+/** The path that the API knows, for each of its addresses: under /api, and the public ones at the root as well. Null for the website's own. */
+function apiPath(method: string, path: string, wantsPage: boolean): string | null {
+  if (path === "/api" || path.startsWith("/api/")) return path;
+  if (/^\/(v1\/.*|openapi\.json|llms\.txt|health)$/.test(path)) return `/api${path}`;
+  // The same address is a page for people who open it, which Next.js also loads ahead in parts, and the server for everybody else.
+  if (path === "/mcp" && !(["GET", "HEAD"].includes(method) && wantsPage)) return "/api/mcp";
+  return path === "/verify" && ["POST", "OPTIONS"].includes(method) ? "/api/v1/verify" : null;
 }
 
 export async function startGateway(options: GatewayOptions) {
   const { password, contracts, access = "password" } = options;
-  let { wallet } = options;
+  let { faucet } = options;
   let targets: Targets | null = options.web && options.api && options.rpc ? { web: options.web, api: options.api, rpc: options.rpc } : null;
   let readable = contracts;
   const isPublic = access === "public";
@@ -282,49 +284,66 @@ export async function startGateway(options: GatewayOptions) {
     const isKnown = mayTry && isAllowed(authorization, password);
     if (isPublic && mayTry && !isKnown) limiter.take("guess", visitor);
     if (!isPublic && !isKnown) {
-      response.writeHead(401, { "www-authenticate": 'Basic realm="KYRO test environment", charset="UTF-8"', "content-type": "text/plain" }).end("This test environment needs the shared password");
+      response.writeHead(401, { "www-authenticate": 'Basic realm="Kyro test environment", charset="UTF-8"', "content-type": "text/plain" }).end("This test environment needs the shared password");
       return;
     }
     if (!targets) return starting(incoming, response);
 
-    const isApi = path === "/api" || path.startsWith("/api/");
-    const inApi = url.slice(4).replace(/^(?!\/)/, "/");
+    const method = incoming.method ?? "";
+    const apiAt = apiPath(method, path, /\btext\/html\b/.test(incoming.headers.accept ?? "") || incoming.headers.rsc !== undefined);
     const over = (limit: Limit, n = 1, what?: string) => {
       const wait = isKnown ? 0 : limiter.take(limit, visitor, n);
       if (wait) refuse(response, busy(wait, what));
       return wait > 0;
     };
     if (path === "/rpc") return rpc(incoming, response, targets.rpc, isKnown ? undefined : { contracts: readable, take: (n) => limiter.take("chain", visitor, n) });
-    if (!isApi) {
+    if (apiAt === null) {
       if (isKnown) return pass(incoming, response, targets.web, url);
       // Making other sizes of pictures is work, and the website never asks for it.
-      if (!["GET", "HEAD"].includes(incoming.method ?? "") || path.startsWith("/_next/image")) return refuse(response, CLOSED);
+      if (!["GET", "HEAD"].includes(method) || path.startsWith("/_next/image")) return refuse(response, CLOSED);
       return over("page") ? undefined : pass(incoming, response, targets.web, url, { body: null, visitor });
     }
 
-    // The ticket is for everybody who has the website, so these count for all of them.
-    const signed = incoming.headers["payment-signature"];
-    const isPaid = PAID[path] === incoming.method;
-    let more: Record<string, string> | undefined;
-    const pay = async (): Promise<boolean> => {
-      if (!isPaid || signed === undefined || !wallet) return true;
-      const paying = typeof signed === "string" ? await payFor(signed, wallet) : null;
-      if (paying === null && isKnown) return true; // Somebody with the password and a wallet of their own.
-      if (paying === null) return refuse(response, { status: 403, code: "PAYMENT_MISMATCH", message: "This payment is not from the demo's test wallet as it is now. The demo may have started again: reload the page" }), false;
-      if (typeof paying !== "string") return refuse(response, paying), false;
+    const inApi = (apiAt + url.slice(path.length)).slice(4).replace(/^(?!\/)/, "/");
+    const isPaid = PAID[apiAt] === method;
+    const isMcp = apiAt === "/api/mcp";
+    if (apiAt === "/api/demo/fund" && faucet) {
+      if (method !== "POST") return refuse(response, { status: 405, code: "INVALID_REQUEST", message: "POST only" });
+      const text = await read(incoming, 1024);
+      let address: unknown;
+      try {
+        ({ address } = JSON.parse(text ?? "") as { address?: unknown });
+      } catch {
+        address = null;
+      }
+      if (typeof address !== "string" || !isAddress(address) || address.toLowerCase() === zeroAddress) return refuse(response, { status: 400, code: "INVALID_REQUEST", message: 'Send {"address": "0x…"}, the address of a test wallet' });
+      const wait = limiter.full("fundDaily", visitor) || limiter.take("fund", visitor);
+      if (wait) return refuse(response, busy(wait, "requests for test tokens"));
+      limiter.take("fundDaily", visitor);
+      try {
+        response.setHeader("cache-control", "no-store");
+        return void json(response, 200, await faucet(getAddress(address)));
+      } catch {
+        return refuse(response, { status: 503, code: "UPSTREAM_UNAVAILABLE", message: "The test tokens could not be sent. Try again in a moment", wait: 5 });
+      }
+    }
+    if (isKnown) return pass(incoming, response, targets.api, inApi);
+
+    /** What a payment costs this chain: a transaction each. Whether it is a good one, the API finds out. */
+    const mayPay = (): boolean => {
       const wait = limiter.full("payDaily", visitor) || limiter.take("pay", visitor);
       if (wait) return refuse(response, busy(wait, "payments")), false;
-      limiter.take("payDaily", visitor);
-      more = { "payment-signature": paying };
-      return true;
+      return limiter.take("payDaily", visitor) === 0;
     };
-    if (isKnown) return (await pay()) ? pass(incoming, response, targets.api, inApi, { headers: more }) : undefined;
-
-    if (incoming.method === "GET" && READ.test(path)) return over("read") ? undefined : pass(incoming, response, targets.api, inApi, { body: null, visitor });
-    const isCheck = incoming.method === "POST" && path === "/api/v1/verify";
-    if (!isPaid && !isCheck) return refuse(response, CLOSED);
+    const isCheck = method === "POST" && apiAt === "/api/v1/verify";
+    // The API answers a preflight by itself. It does nothing, so it counts as reading.
+    const isKnownPath = READ.test(apiAt) || apiAt in PAID || apiAt === "/api/v1/verify" || isMcp;
+    if (method === "OPTIONS" && isKnownPath) return over("read") ? undefined : pass(incoming, response, targets.api, inApi, { body: null, visitor });
+    if ((method === "GET" && READ.test(apiAt)) || (isMcp && ["GET", "DELETE"].includes(method))) return over("read") ? undefined : pass(incoming, response, targets.api, inApi, { body: null, visitor });
+    if (!isPaid && !isCheck && !(isMcp && method === "POST")) return refuse(response, CLOSED);
     if (over("call")) return;
-    if (incoming.method === "GET") return (await pay()) ? pass(incoming, response, targets.api, inApi, { body: null, headers: more, visitor }) : undefined;
+    const holdsPayment = isPaid && incoming.headers["payment-signature"] !== undefined;
+    if (method === "GET") return !holdsPayment || mayPay() ? pass(incoming, response, targets.api, inApi, { body: null, visitor }) : undefined;
     const text = await read(incoming, MAX_VISITOR_BYTES);
     if (text === null) return refuse(response, { status: 413, code: "PAYLOAD_TOO_LARGE", message: `The public demo takes at most ${MAX_VISITOR_BYTES / 1024} KB` });
     let body: unknown;
@@ -333,18 +352,19 @@ export async function startGateway(options: GatewayOptions) {
     } catch {
       return refuse(response, { status: 400, code: "INVALID_REQUEST", message: "Not JSON" });
     }
-    // Everything but a document that comes along makes this server fetch something from the internet.
-    if (isPaid && !(isObject(body) && typeof body.content === "string" && ["url", "cik", "ticker"].every((name) => !(name in body))))
-      return refuse(response, { ...CLOSED, message: "The public demo reads only a document that you paste. Fetching one from an address or from the SEC is not available" });
-    if (await pay()) pass(incoming, response, targets.api, inApi, { body: JSON.stringify(body), headers: { ...more, "content-type": "application/json" }, visitor });
+    if (isPaid && !bringsItsDocument(body)) return refuse(response, NO_FETCHING);
+    const tool = isMcp ? mcpRequest(body) : null;
+    if (tool && "code" in tool) return refuse(response, tool);
+    if ((holdsPayment || tool?.isPaid) && !mayPay()) return;
+    pass(incoming, response, targets.api, inApi, { body: JSON.stringify(body), headers: { "content-type": "application/json" }, visitor });
   };
   const server = createServer({ requestTimeout: 60_000, headersTimeout: 20_000 }, (incoming, response) => void answer(incoming, response).catch(() => response.destroy()));
   await new Promise<void>((resolve, reject) => server.once("error", reject).listen(options.port, options.host, resolve));
   return {
     port: (server.address() as { port: number }).port,
     /** From now on it passes requests on. */
-    open(ready: Targets & Pick<GatewayOptions, "wallet" | "contracts">): void {
-      ({ wallet, contracts: readable } = ready);
+    open(ready: Targets & Pick<GatewayOptions, "faucet" | "contracts">): void {
+      ({ faucet, contracts: readable } = ready);
       targets = ready;
     },
     close: () => (server.closeAllConnections(), new Promise((resolve) => server.close(resolve))),

@@ -4,21 +4,22 @@ import { type IncomingMessage, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { toBackend } from "../lib/backend";
-import { PREVIEW_BRANCH, PREVIEW_CHAIN_ID, backendOf, isHosted, previewProblems } from "../lib/hosted";
+import { PREVIEW_BRANCH, PREVIEW_CHAIN_ID, backendOf, isHosted, previewProblems, publicChainProblems } from "../lib/hosted";
 
 const PASSWORD = "a long: password";
 const BASIC = `Basic ${Buffer.from(`website:${PASSWORD}`).toString("base64")}`;
 const ADDRESS = `0x${"12".repeat(20)}`;
 const GOOD: Record<string, string> = {
   VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: PREVIEW_BRANCH, BACKEND_URL: "https://staging.test", BACKEND_PASSWORD: PASSWORD,
-  NEXT_PUBLIC_API_URL: "/api", NEXT_PUBLIC_RPC_URL: "/rpc", NEXT_PUBLIC_CHAIN_ID: PREVIEW_CHAIN_ID, NEXT_PUBLIC_CANON_SIGNER: ADDRESS, NEXT_PUBLIC_CANON_VAULT: ADDRESS,
-  NEXT_PUBLIC_TEST_TOKEN: ADDRESS, NEXT_PUBLIC_OPERATOR_LIST: `1:0x${"ab".repeat(32)}`, NEXT_PUBLIC_TEST_WALLET_KEY: `0x${"cd".repeat(32)}`,
+  NEXT_PUBLIC_API_URL: "/api", NEXT_PUBLIC_RPC_URL: "/rpc", NEXT_PUBLIC_CHAIN_ID: PREVIEW_CHAIN_ID, NEXT_PUBLIC_KYRO_SIGNER: ADDRESS, NEXT_PUBLIC_KYRO_VAULT: ADDRESS,
+  NEXT_PUBLIC_TEST_TOKEN: ADDRESS, NEXT_PUBLIC_USDG_ADDRESS: ADDRESS, NEXT_PUBLIC_OPERATOR_LIST: `1:0x${"ab".repeat(32)}`,
 };
 const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
 describe("what may be built for a hosted preview", () => {
   it("is the staging branch with everything set, and nothing with one setting missing", () => {
     expect(previewProblems(GOOD)).toEqual([]);
+    for (const name of ["NEXT_PUBLIC_TEST_WALLET_KEY", "NEXT_PUBLIC_FINNHUB_API_KEY", "NEXT_PUBLIC_SECRET"]) expect(previewProblems({ ...GOOD, [name]: "x" }).join()).toContain(`${name} sounds like a secret`);
     for (const name of Object.keys(GOOD).filter((n) => n !== "VERCEL")) {
       expect(previewProblems({ ...GOOD, [name]: undefined }).join(), name).toContain(name);
       expect(previewProblems({ ...GOOD, [name]: "" }), name).not.toEqual([]);
@@ -39,13 +40,21 @@ describe("what may be built for a hosted preview", () => {
     }
   });
   it("is checked whenever anything says that the build is hosted, and not for the local ones", () => {
-    expect([{ VERCEL: "1" }, { VERCEL_ENV: "production" }, { CANON_HOSTED_PREVIEW: "1" }].map(isHosted)).toEqual([true, true, true]);
+    expect([{ VERCEL: "1" }, { VERCEL_ENV: "production" }, { KYRO_HOSTED_PREVIEW: "1" }].map(isHosted)).toEqual([true, true, true]);
     expect(isHosted({ NODE_ENV: "production" })).toBe(false);
+  });
+  it("refuses a wallet that visitors would share on every public chain, in any build", () => {
+    const key = { NEXT_PUBLIC_TEST_WALLET_KEY: "x" };
+    for (const NEXT_PUBLIC_CHAIN_ID of ["4663", "46630"]) {
+      expect(publicChainProblems({ ...key, NEXT_PUBLIC_CHAIN_ID }).join()).toContain("NEXT_PUBLIC_TEST_WALLET_KEY sounds like a secret");
+      expect(publicChainProblems({ NEXT_PUBLIC_CHAIN_ID, ORACLE_PRIVATE_KEY: "x" })).toEqual([]);
+    }
+    expect(publicChainProblems({ ...key, NEXT_PUBLIC_CHAIN_ID: PREVIEW_CHAIN_ID })).toEqual([]);
   });
   it("agrees with vercel.json and with the staging stack", () => {
     const vercel = JSON.parse(text("../vercel.json"));
     expect(vercel.git.deploymentEnabled).toEqual({ "**": false, [PREVIEW_BRANCH]: true });
-    expect(vercel.buildCommand).toContain("CANON_HOSTED_PREVIEW=1 ");
+    expect(vercel.buildCommand).toContain("KYRO_HOSTED_PREVIEW=1 ");
     expect(text("../../api/test/staging-website.ts").replaceAll("_", "")).toContain(`STAGINGCHAINID = ${PREVIEW_CHAIN_ID};`);
     expect(text("../../api/test/staging-stack.ts")).toMatch(/import \{.*\bSTAGING_CHAIN_ID\b.*\} from "\.\/staging-website\.js"/);
     expect(text("../../api/test/staging-stack.ts")).toContain("process.env.LOCAL_CHAIN_ID = String(STAGING_CHAIN_ID);");
@@ -62,7 +71,7 @@ describe("passing on to the backend", () => {
     if (request.url === "/api/away") return void response.writeHead(302, { location: "https://elsewhere.test/" }).end();
     if (request.url === "/api/closed") return void response.writeHead(401, { "www-authenticate": "Basic" }).end("no");
     response.writeHead(request.url === "/api/pay" ? 402 : 200, {
-      "content-type": "application/json", "cache-control": "public, max-age=600", "set-cookie": "a=b", server: "secret-host", "payment-required": "terms", "payment-response": "paid", "x-canon-receipt": "r1", "retry-after": "2", "mcp-session-id": "s1",
+      "content-type": "application/json", "cache-control": "public, max-age=600", "set-cookie": "a=b", server: "secret-host", "payment-required": "terms", "payment-response": "paid", "x-kyro-receipt": "r1", "retry-after": "2", "mcp-session-id": "s1",
     });
     response.end('{"ok":true}');
   });
@@ -76,17 +85,17 @@ describe("passing on to the backend", () => {
   it("adds the password, and sends on only what the API reads", async () => {
     await ask("/api/v1/normalize?a=%2F1", {
       method: "POST", body: '{"a":"é"}',
-      headers: { "content-type": "application/json", "payment-signature": "p", "x-canon-retrieval-nonce": "n", "mcp-session-id": "m", cookie: "_vercel_jwt=x", authorization: "Bearer visitor", "x-vercel-id": "v", "x-forwarded-for": "1.2.3.4", "x-vercel-protection-bypass": "b" },
+      headers: { "content-type": "application/json", "payment-signature": "p", "x-kyro-retrieval-nonce": "n", "mcp-session-id": "m", cookie: "_vercel_jwt=x", authorization: "Bearer visitor", "x-vercel-id": "v", "x-forwarded-for": "1.2.3.4", "x-vercel-protection-bypass": "b" },
     });
     const { method, url, headers, body } = seen.at(-1)!;
     expect({ method, url, body }).toEqual({ method: "POST", url: "/api/v1/normalize?a=%2F1", body: '{"a":"é"}' });
-    expect(headers).toMatchObject({ authorization: BASIC, "content-type": "application/json", "payment-signature": "p", "x-canon-retrieval-nonce": "n", "mcp-session-id": "m" });
+    expect(headers).toMatchObject({ authorization: BASIC, "content-type": "application/json", "payment-signature": "p", "x-kyro-retrieval-nonce": "n", "mcp-session-id": "m" });
     for (const name of ["cookie", "x-vercel-id", "x-forwarded-for", "x-vercel-protection-bypass"]) expect(headers[name], name).toBeUndefined();
   });
   it("gives back the answer with what a payment needs, and lets no cache keep it", async () => {
     const answer = await ask("/api/pay");
     expect([answer.status, await answer.json()]).toEqual([402, { ok: true }]);
-    expect(Object.fromEntries(answer.headers)).toEqual({ "cache-control": "no-store", "content-type": "application/json", "payment-required": "terms", "payment-response": "paid", "x-canon-receipt": "r1", "retry-after": "2", "mcp-session-id": "s1" });
+    expect(Object.fromEntries(answer.headers)).toEqual({ "cache-control": "no-store", "content-type": "application/json", "payment-required": "terms", "payment-response": "paid", "x-kyro-receipt": "r1", "retry-after": "2", "mcp-session-id": "s1" });
   });
   it("follows no redirect, never asks a visitor for the password, and tells nobody where the backend is", async () => {
     for (const path of ["/api/away", "/api/closed"]) {

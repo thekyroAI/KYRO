@@ -6,11 +6,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-/// @title CanonStaking
+/// @title KyroStaking
 /// @notice Stake to reach an API access tier (0-3). Unstake any amount at any time: there is no lock, cooldown,
 ///         penalty or fee, and it pays no yield.
 /// @dev The owner can only change tier thresholds. No function lets anyone else move, freeze or delay a stake.
-contract CanonStaking is Ownable2Step, ReentrancyGuard {
+contract KyroStaking is Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     IERC20 public immutable stakingToken;

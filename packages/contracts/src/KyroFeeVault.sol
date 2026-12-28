@@ -6,11 +6,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
-/// @title CanonFeeVault
+/// @title KyroFeeVault
 /// @notice Receives USDG fees and routes them to a fixed-share set of recipients.
 /// @dev x402 settlements are plain token transfers to this address, so routing works from the balance.
 ///      `payFee` is for contracts and wallets that pay by allowance and want an attributable event.
-contract CanonFeeVault is Ownable2Step, ReentrancyGuard {
+contract KyroFeeVault is Ownable2Step, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     struct Route {

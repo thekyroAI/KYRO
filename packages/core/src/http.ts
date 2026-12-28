@@ -3,7 +3,7 @@ import { BlockList, isIP } from "node:net";
 import { Agent, type Dispatcher, EnvHttpProxyAgent, request, setGlobalDispatcher } from "undici";
 import { keccak256 } from "viem";
 import type { Source } from "./envelope.js";
-import { CanonError } from "./errors.js";
+import { KyroError } from "./errors.js";
 
 export interface FetchedDocument {
   text: string;
@@ -45,7 +45,7 @@ const publicOnly = new Agent({
         if (error) return callback(error, "", 0);
         const first = addresses[0];
         if (!first || addresses.some((a) => !isPublicAddress(a.address)))
-          return callback(new CanonError("URL_NOT_ALLOWED", "URL resolves to a non-public address"), "", 0);
+          return callback(new KyroError("URL_NOT_ALLOWED", "URL resolves to a non-public address"), "", 0);
         if (options.all) (callback as unknown as (e: null, a: typeof addresses) => void)(null, addresses);
         else callback(null, first.address, first.family);
       });
@@ -62,19 +62,25 @@ export function useEnvironmentProxy(): void {
   setGlobalDispatcher((envProxy ??= new EnvHttpProxyAgent()));
 }
 
+function isPublicHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return isIP(host) ? isPublicAddress(host) : host.includes(".") && !/\.(local|internal|localhost)\.?$/i.test(host);
+}
+/** Whether an address may be shown to others: not one of this machine or of a private network. */
+export const isPublicUrl = (raw: string): boolean => URL.canParse(raw) && new URL(raw).protocol === "https:" && isPublicHost(new URL(raw).hostname);
+
 export function assertPublicHttpsUrl(raw: string): URL {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new CanonError("URL_NOT_ALLOWED", "URL is not valid");
+    throw new KyroError("URL_NOT_ALLOWED", "URL is not valid");
   }
-  if (url.protocol !== "https:") throw new CanonError("URL_NOT_ALLOWED", "Only https URLs are allowed");
-  if (url.username || url.password) throw new CanonError("URL_NOT_ALLOWED", "URLs must not contain credentials");
-  if (url.port) throw new CanonError("URL_NOT_ALLOWED", "Only the default https port is allowed");
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host) ? !isPublicAddress(host) : !host.includes(".") || /\.(local|internal|localhost)\.?$/i.test(host))
-    throw new CanonError("URL_NOT_ALLOWED", "URL does not point to a public host");
+  if (url.protocol !== "https:") throw new KyroError("URL_NOT_ALLOWED", "Only https URLs are allowed");
+  if (url.username || url.password) throw new KyroError("URL_NOT_ALLOWED", "URLs must not contain credentials");
+  if (url.port) throw new KyroError("URL_NOT_ALLOWED", "Only the default https port is allowed");
+  if (!isPublicHost(url.hostname))
+    throw new KyroError("URL_NOT_ALLOWED", "URL does not point to a public host");
   return url;
 }
 
@@ -96,7 +102,7 @@ export async function fetchDocument(
         signal,
         headers: {
           accept: "*/*",
-          "user-agent": "CANON-Oracle/0.1",
+          "user-agent": "Kyro-Oracle/0.1",
           // Provider keys must not follow a redirect to another site.
           ...(url.origin === origin ? extra.headers : undefined),
         },
@@ -109,15 +115,17 @@ export async function fetchDocument(
       }
       if (response.statusCode !== 200) {
         await response.body.dump();
-        if (response.statusCode === 404) throw new CanonError("NOT_FOUND", `${url.hostname} has no such document`);
-        throw new CanonError("UPSTREAM_UNAVAILABLE", `${url.hostname} responded with HTTP ${response.statusCode}`);
+        if (response.statusCode === 404) throw new KyroError("NOT_FOUND", `${url.hostname} has no such document`);
+        // A wrong key stays wrong, so this must not look like an outage that a retry could end.
+        if ([401, 403].includes(response.statusCode) && extra.headers) throw new KyroError("SOURCE_NOT_CONFIGURED", `${extra.name ?? url.hostname} did not accept the credentials of this server`);
+        throw new KyroError("UPSTREAM_UNAVAILABLE", `${url.hostname} responded with HTTP ${response.statusCode}`);
       }
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of response.body as AsyncIterable<Buffer>) {
         size += chunk.length;
         if (size > options.maxBytes)
-          throw new CanonError("PAYLOAD_TOO_LARGE", `Document exceeds ${options.maxBytes} bytes`);
+          throw new KyroError("PAYLOAD_TOO_LARGE", `Document exceeds ${options.maxBytes} bytes`);
         chunks.push(chunk);
       }
       const bytes = Buffer.concat(chunks);
@@ -140,11 +148,11 @@ export async function fetchDocument(
         },
       };
     }
-    throw new CanonError("UPSTREAM_UNAVAILABLE", "Too many redirects");
+    throw new KyroError("UPSTREAM_UNAVAILABLE", "Too many redirects");
   } catch (error) {
-    for (let e = error; e instanceof Error; e = e.cause as Error) if (e instanceof CanonError) throw e;
+    for (let e = error; e instanceof Error; e = e.cause as Error) if (e instanceof KyroError) throw e;
     const reason = signal.aborted ? "timed out" : "could not be reached";
-    throw new CanonError("UPSTREAM_UNAVAILABLE", `${url.hostname} ${reason}`, { cause: error });
+    throw new KyroError("UPSTREAM_UNAVAILABLE", `${url.hostname} ${reason}`, { cause: error });
   }
 }
 
@@ -156,6 +164,6 @@ function decode(bytes: Buffer, contentType: string): string {
   try {
     return new TextDecoder(declared, { fatal: true }).decode(bytes);
   } catch (error) {
-    throw new CanonError("PARSE_FAILED", `Document is not valid ${declared} text`, { cause: error });
+    throw new KyroError("PARSE_FAILED", `Document is not valid ${declared} text`, { cause: error });
   }
 }

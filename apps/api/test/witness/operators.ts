@@ -1,5 +1,5 @@
 // Three operators with software keys, for tests. No hardware wallet has been tested.
-import { type Approval, type Operator, type OperatorList, DAY, MAX_APPROVAL_SECONDS, ZERO_HASH, approvalTypedData, contentHash, enrolmentTypedData, listText, randomNonce } from "@canon/core";
+import { type Approval, type Operator, type OperatorList, DAY, MAX_APPROVAL_SECONDS, ZERO_HASH, approvalTypedData, contentHash, enrolmentTypedData, listText, randomNonce } from "@kyro/core";
 import type { Address, Hex, LocalAccount } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Pin } from "../../src/authority.js";
@@ -10,7 +10,10 @@ import { GENESIS, WITNESS_VERSION, entryTypedData, nextHead } from "../../src/wi
 type Sql = (text: string, values?: unknown[], login?: string) => Promise<any[]>;
 const small = (address: string) => address.toLowerCase() as Address;
 export const seconds = () => Math.floor(Date.now() / 1000);
-export const keys: Record<string, LocalAccount> = Object.fromEntries(["alice", "bob", "carol", "dave", "officer", "witnessOwner", "deployer", "mallory"].map((name, i) => [name, privateKeyToAccount(key(100 + i))]));
+/** Three made-up people for tests. On the staging stack, whose list visitors can read, they say what they are: test keys, and nobody. */
+const PEOPLE = process.env.LOCAL_KEY_SEED ? ["staging_test_key_1", "staging_test_key_2", "staging_test_key_3"] : ["alice", "bob", "carol"];
+const PROVIDERS = process.env.LOCAL_KEY_SEED ? ["staging test chain", "staging test chain second view"] : ["one", "two"];
+export const keys: Record<string, LocalAccount> = Object.fromEntries([...PEOPLE, "dave", "officer", "witnessOwner", "deployer", "mallory"].map((name, i) => [name, privateKeyToAccount(key(100 + i))]));
 const privateKeys: Record<string, Hex> = Object.fromEntries(Object.keys(keys).map((name, i) => [name, key(100 + i)]));
 
 /** The API's own key for the history. */
@@ -21,19 +24,19 @@ export const checkerKey = privateKeyToAccount(key(121));
 
 /** An operator who showed that the key is theirs. The person has the name of the login. */
 export async function enrol(deployment: string, name: string, change: Partial<Operator> = {}, account = keys[name] as LocalAccount): Promise<Operator> {
-  const base = { person: name, login: name, key: small(account.address), from: seconds() - 60, until: seconds() + 80 * DAY, challenge: `0x${"ab".repeat(32)}` as Hex, enrolledAt: seconds() - 60, ...change };
+  const base = { person: name, login: name, key: small(account.address), from: seconds() - 60, until: seconds() + 80 * DAY, challenge: (process.env.LOCAL_KEY_SEED ? randomNonce() : `0x${"ab".repeat(32)}`) as Hex, enrolledAt: seconds() - 60, ...change };
   return { ...base, proof: change.proof ?? (await account.signTypedData(enrolmentTypedData(deployment, LOCAL_CHAIN_ID, base))) };
 }
 export async function firstList(deployment: string, terms: Partial<OperatorList["terms"]> = {}): Promise<OperatorList> {
   return {
-    format: "CANON operators/1", deployment, chainId: LOCAL_CHAIN_ID, version: 1, previous: null, revoked: [],
-    operators: await Promise.all(["alice", "bob", "carol"].map((name) => enrol(deployment, name))),
+    format: "KYRO operators/1", deployment, chainId: LOCAL_CHAIN_ID, version: 1, previous: null, revoked: [],
+    operators: await Promise.all(PEOPLE.map((name) => enrol(deployment, name))),
     recovery: { officer: small(keys.officer!.address), witnessOwner: small(keys.witnessOwner!.address), deployer: small(keys.deployer!.address) },
     terms: {
       vaults: [small(accounts.deployer.address)], assets: [small(USDG)], refundWallet: null, checker: small(checkerKey.address), historyKey: small(historyKey.address), discountsBps: [0, 500, 1500, 3000],
       prices: { "/v1/normalize": "10000", "/v1/quote": "5000", "/v1/dex/liquidity": "5000", "/v1/wallet/state": "2000", "/v1/tx/decode": "2000" }, ...terms,
     },
-    rpc: { providers: [{ company: "one", hosts: ["one.test"] }, { company: "two", hosts: ["two.test"] }], level: 0, until: seconds() + 80 * DAY, record: null },
+    rpc: { providers: [{ company: PROVIDERS[0] as string, hosts: ["one.test"] }, { company: PROVIDERS[1] as string, hosts: ["two.test"] }], level: 0, until: seconds() + 80 * DAY, record: null },
   };
 }
 export const pinOf = (list: OperatorList): Pin => ({ version: list.version, hash: contentHash(listText(list)) });

@@ -1,9 +1,11 @@
-import { erc20Abi, parseAbi } from "viem";
 import { z } from "zod";
-import { type ChainContext, chainSource, optionalRead, takeSnapshot } from "../chain/config.js";
-import { type Amount, amountFromDecimal, amountFromUnits, exactDecimal } from "../decimal.js";
+import { type ChainContext, chainSource, explorerLink, takeSnapshot } from "../chain/config.js";
+import { readPools } from "../chain/dex.js";
+import { type FeedAnswer, readFeed } from "../chain/feed.js";
+import { requireToken } from "../chain/tokens.js";
+import { type Amount, amountFromDecimal, amountFromUnits, deviationBps, exactDecimal, ratio } from "../decimal.js";
 import type { HandlerResult, Source, Warning } from "../envelope.js";
-import { CanonError } from "../errors.js";
+import { KyroError } from "../errors.js";
 import { type HttpOptions, fetchDocument } from "../http.js";
 import type { Cell } from "../normalize/cells.js";
 import { parseJsonExact } from "../normalize/parsers.js";
@@ -13,8 +15,8 @@ export type QuoteSource = (typeof QUOTE_SOURCES)[number];
 
 export const quoteInput = z.strictObject({
   symbol: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9.-]{0,9}$/, "Expected a ticker such as AAPL").describe("US equity ticker"),
-  source: z.enum(["auto", ...QUOTE_SOURCES]).default("auto")
-    .describe("auto uses the onchain Chainlink feed if there is one, then the configured offchain providers"),
+  source: z.enum(["auto", "hybrid", ...QUOTE_SOURCES]).default("auto")
+    .describe("auto uses the onchain Chainlink feed if there is one, then the configured offchain providers. hybrid reads the feed, an offchain provider and the DEX pools, and compares them"),
 });
 export type QuoteInput = z.infer<typeof quoteInput>;
 
@@ -40,55 +42,26 @@ interface Quote {
 
 type Adapter = (symbol: string) => Promise<Quote>;
 
-const feedAbi = parseAbi([
-  "function description() view returns (string)",
-  "function decimals() view returns (uint8)",
-  "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
-]);
-const multiplierAbi = parseAbi(["function uiMultiplier() view returns (uint256)", "function oraclePaused() view returns (bool)"]);
-
 function chainlink(chain: ChainContext, maxAgeSeconds: number): Adapter {
   return async (symbol) => {
     const listing = chain.config.equities[symbol];
-    if (!listing) throw new CanonError("NOT_FOUND", `No Chainlink feed is configured for ${symbol}`);
+    if (!listing) throw new KyroError("NOT_FOUND", `No Chainlink feed is configured for ${symbol}`);
     const snapshot = await takeSnapshot(chain);
-    const at = { blockNumber: snapshot.blockNumber };
-    const read = chain.client.readContract;
-    const [description, decimals, round, tokenSymbol, multiplier, paused] = await Promise.all([
-      optionalRead(read({ address: listing.feed, abi: feedAbi, functionName: "description", ...at })),
-      optionalRead(read({ address: listing.feed, abi: feedAbi, functionName: "decimals", ...at })),
-      optionalRead(read({ address: listing.feed, abi: feedAbi, functionName: "latestRoundData", ...at })),
-      optionalRead(read({ address: listing.token, abi: erc20Abi, functionName: "symbol", ...at })),
-      optionalRead(read({ address: listing.token, abi: multiplierAbi, functionName: "uiMultiplier", ...at })),
-      optionalRead(read({ address: listing.token, abi: multiplierAbi, functionName: "oraclePaused", ...at })),
-    ]);
-    if (!round || decimals === null) throw new CanonError("UPSTREAM_INVALID", `The address configured for ${symbol} is not a Chainlink feed`);
-    // Guards against a wrong or outdated address in the configuration. Robinhood Chain feeds are named
-    // either "Robinhood AAPL / USD" or "RHNVDA / USD".
-    const described = new RegExp(`(^|[^A-Z])(RH)?${symbol.replace(/[.-]/g, "\\$&")}([^A-Z]|$)`);
-    if (!description || !described.test(description.toUpperCase()) || !/USD/i.test(description))
-      throw new CanonError("UPSTREAM_INVALID", `The feed configured for ${symbol} describes itself as something else`);
-    if (tokenSymbol?.toUpperCase() !== symbol)
-      throw new CanonError("UPSTREAM_INVALID", `The token configured for ${symbol} reports a different symbol`);
-    // Set while a split or dividend is processed. A paused feed can still return a price that must not be trusted.
-    if (paused) throw new CanonError("UPSTREAM_UNAVAILABLE", `The ${symbol} price oracle is paused for a corporate action`);
-    const [roundId, answer, , updatedAt] = round;
-    if (answer <= 0n || updatedAt === 0n) throw new CanonError("UPSTREAM_INVALID", `The ${symbol} feed has no valid answer`);
-    const observedAt = new Date(Number(updatedAt) * 1000);
+    const answer = await readFeed(chain, symbol, listing, snapshot.blockNumber);
+    const { observedAt, paused } = answer;
     return {
-      price: amountFromUnits(answer, decimals),
+      price: answer.price,
       basis: "per_token",
       observedAt,
       source: {
-        ...chainSource(snapshot, `${chain.config.explorerUrl}/address/${listing.feed}`, "Chainlink Data Feed"),
+        ...chainSource(snapshot, explorerLink(chain.config, `address/${listing.feed}`), "Chainlink Data Feed"),
         observedAt: observedAt.toISOString(),
         maxAgeSeconds,
       },
       // Not every token has a pause switch, and a check that could not run is not listed.
       checks: ["chain_id", "feed_matches_symbol", "token_matches_symbol", "price_positive", ...(paused === false ? ["oracle_not_paused"] : [])],
       detail: {
-        feed: listing.feed, feedDescription: description, roundId: roundId.toString(), token: listing.token,
-        uiMultiplier: multiplier === null ? null : amountFromUnits(multiplier, 18),
+        feed: listing.feed, feedDescription: answer.description, roundId: answer.roundId, token: listing.token, uiMultiplier: answer.multiplier,
       },
     };
   };
@@ -101,8 +74,8 @@ const field = (json: Cell, name: string): string | null => {
 
 function positivePrice(raw: string | null, provider: string, symbol: string): Amount {
   const plain = raw === null ? null : exactDecimal(raw);
-  if (plain === null) throw new CanonError("UPSTREAM_INVALID", `${provider} returned no price for ${symbol}`);
-  if (plain === "0" || plain.startsWith("-")) throw new CanonError("NOT_FOUND", `${provider} has no quote for ${symbol}`);
+  if (plain === null) throw new KyroError("UPSTREAM_INVALID", `${provider} returned no price for ${symbol}`);
+  if (plain === "0" || plain.startsWith("-")) throw new KyroError("NOT_FOUND", `${provider} has no quote for ${symbol}`);
   return amountFromDecimal(plain);
 }
 
@@ -127,11 +100,12 @@ export function parseTwelveData(text: string, symbol: string) {
   // Twelve Data reports errors in the body of a 200 response.
   if (field(json, "status") === "error") {
     const code = field(json, "code");
-    if (code === "404" || code === "400") throw new CanonError("NOT_FOUND", `Twelve Data has no quote for ${symbol}`);
-    throw new CanonError("UPSTREAM_UNAVAILABLE", `Twelve Data refused the request (code ${code ?? "unknown"})`);
+    if (code === "401" || code === "403") throw new KyroError("SOURCE_NOT_CONFIGURED", "Twelve Data did not accept the API key of this server");
+    if (code === "404" || code === "400") throw new KyroError("NOT_FOUND", `Twelve Data has no quote for ${symbol}`);
+    throw new KyroError("UPSTREAM_UNAVAILABLE", `Twelve Data refused the request (code ${code ?? "unknown"})`);
   }
   if (field(json, "symbol")?.toUpperCase() !== symbol || field(json, "currency") !== "USD")
-    throw new CanonError("UPSTREAM_INVALID", `Twelve Data answered for a different instrument than ${symbol}`);
+    throw new KyroError("UPSTREAM_INVALID", `Twelve Data answered for a different instrument than ${symbol}`);
   return {
     price: positivePrice(field(json, "close"), "Twelve Data", symbol),
     observedAt: epoch(field(json, "last_quote_at") ?? field(json, "timestamp")),
@@ -159,6 +133,13 @@ function httpAdapter(
   };
 }
 
+/** USD for one share, from the price of a token that stands for `multiplier` shares. */
+const perShare = ({ price, multiplier }: Pick<FeedAnswer, "price" | "multiplier">): Amount | null =>
+  !multiplier || multiplier.units === "0" ? null : ratio(BigInt(price.units) * 10n ** BigInt(multiplier.decimals), BigInt(multiplier.units) * 10n ** BigInt(price.decimals), price.decimals);
+
+/** Two sources of one price should not be further apart than this. It is no reason to refuse, but one to look. */
+const MAX_SPREAD_BPS = 300;
+
 export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
   const adapters: Record<QuoteSource, Adapter | null> = {
     chainlink: chainlink(chain, config.maxAgeSeconds),
@@ -170,18 +151,89 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
       : null,
   };
 
+  type Run = <T>(source: QuoteSource, work: () => Promise<T>) => Promise<T>;
+
+  /** What the DEX pools hold for a Stock Token, both sides in USD at the price of the feed. */
+  async function liquidity(symbol: string, price: Amount): Promise<{ usd: Amount; source: Source; problems: Warning[] }> {
+    const listing = chain.config.equities[symbol] as { token: `0x${string}` };
+    const snapshot = await takeSnapshot(chain);
+    const [token, usdg] = await Promise.all([requireToken(chain, listing.token), requireToken(chain, chain.config.usdg)]);
+    const { pools, problems } = await readPools(chain, token, usdg, snapshot.blockNumber);
+    let units = 0n;
+    // A pool without a price cannot be traded with. Those of Uniswap v4 share a vault, so what each holds is unknown.
+    for (const { price: tradable, reserves } of pools)
+      if (tradable && reserves) units += BigInt(reserves.pair.units) + (BigInt(reserves.token.units) * BigInt(price.units) * 10n ** BigInt(usdg.decimals)) / 10n ** BigInt(token.decimals + price.decimals);
+    return { usd: amountFromUnits(units, usdg.decimals), source: chainSource(snapshot, explorerLink(chain.config, `token/${listing.token}`), `${snapshot.chainName} DEX pools`), problems };
+  }
+
+  /** The onchain and the offchain price side by side. A part that is missing is null, with a warning that says why. */
+  async function hybrid(input: QuoteInput, run: Run): Promise<HandlerResult> {
+    const { symbol } = input;
+    const warnings: Warning[] = [];
+    const errors: KyroError[] = [];
+    const attempt = async <T>(what: string, field: string, work: () => Promise<T>): Promise<T | null> => {
+      try {
+        return await work();
+      } catch (error) {
+        if (!(error instanceof KyroError) || error.code === "OVERLOADED") throw error;
+        errors.push(error);
+        warnings.push({ code: "source_skipped", message: `${what}: ${error.message}`, field });
+        return null;
+      }
+    };
+    // One after the other, because a request may hold only one place in the queues at a time.
+    const feed = await attempt("chainlink", "onchain", () => run("chainlink", () => (adapters.chainlink as Adapter)(symbol)));
+    const pooled = feed && (await attempt("DEX pools", "liquidityUsd", () => run("chainlink", () => liquidity(symbol, feed.price))));
+    if (pooled) warnings.push(...pooled.problems);
+    let offchain: { name: "finnhub" | "twelvedata"; quote: Quote } | null = null;
+    const providers = (["finnhub", "twelvedata"] as const).filter((name) => adapters[name]);
+    for (const name of providers) {
+      const quote: Quote | null = offchain ? null : await attempt(name, "offchain", () => run(name, () => (adapters[name] as Adapter)(symbol)));
+      if (quote) offchain = { name, quote };
+    }
+    if (!providers.length) warnings.push({ code: "offchain_not_configured", field: "offchain", message: "No offchain provider is configured on this server, so the onchain price is not compared with one" });
+
+    const listing = chain.config.equities[symbol];
+    const multiplier = (feed?.detail.uiMultiplier ?? null) as Amount | null;
+    const share = feed && perShare({ price: feed.price, multiplier });
+    const price = share ?? offchain?.quote.price;
+    if (!price) {
+      const outage = errors.find((error) => error.code !== "NOT_FOUND") ?? errors[0];
+      if (feed) throw new KyroError("UPSTREAM_INVALID", `The ${symbol} token does not say how many shares it stands for, and there is no offchain price`);
+      throw new KyroError(outage?.code ?? "NOT_FOUND", `No source could quote ${symbol}: ${warnings.map((w) => w.message).join("; ")}`);
+    }
+    const spreadBps = share && offchain ? deviationBps(offchain.quote.price, share) : null;
+    if (spreadBps !== null && Math.abs(spreadBps) > MAX_SPREAD_BPS)
+      warnings.push({ code: "quote_sources_diverge", field: "spreadBps", message: `The offchain price is ${(spreadBps / 100).toFixed(2)}% away from the onchain one. One of them may be out of date` });
+    const time = (quote: Quote) => quote.observedAt?.toISOString() ?? null;
+    return {
+      request: { ...input },
+      data: {
+        symbol, currency: "USD", price, basis: "per_share", provider: "hybrid", priceSource: share ? "chainlink" : offchain?.name,
+        onchain: feed && { provider: "chainlink", price: feed.price, basis: feed.basis, perShare: share, observedAt: time(feed), feed: feed.detail.feed, token: feed.detail.token, uiMultiplier: multiplier },
+        offchain: offchain && { provider: offchain.name, price: offchain.quote.price, basis: offchain.quote.basis, perShare: offchain.quote.price, observedAt: time(offchain.quote) },
+        spreadBps, liquidityUsd: pooled?.usd ?? null,
+        secUrl: listing?.cik ? `https://www.sec.gov/edgar/browse/?CIK=${listing.cik}` : null,
+      },
+      sources: [feed?.source, pooled?.source, offchain?.quote.source].filter((source) => source !== undefined),
+      checks: [...new Set([...(feed?.checks ?? []), ...(offchain?.quote.checks ?? []), ...(spreadBps !== null ? ["sources_compared"] : [])])],
+      warnings,
+    };
+  }
+
   return {
     configured: QUOTE_SOURCES.filter((name) => adapters[name]),
     /** `run` starts each source in turn, so that a caller can queue them apart from each other. */
-    async read(input: QuoteInput, run: <T>(source: QuoteSource, work: () => Promise<T>) => Promise<T> = (_, work) => work()): Promise<HandlerResult> {
+    async read(input: QuoteInput, run: Run = (_, work) => work()): Promise<HandlerResult> {
+      if (input.source === "hybrid") return hybrid(input, run);
       const order = input.source === "auto" ? QUOTE_SOURCES.filter((name) => adapters[name]) : [input.source];
       const skipped: { source: string; code: string; reason: string }[] = [];
       // Falling back changes what the price means, so it is part of the signed answer.
       const warnings = (): Warning[] => skipped.map((s) => ({ code: "source_skipped", message: `${s.source}: ${s.reason}`, field: null }));
-      let last: CanonError | undefined;
+      let last: KyroError | undefined;
       for (const name of order) {
         const adapter = adapters[name];
-        if (!adapter) throw new CanonError("SOURCE_NOT_CONFIGURED", `The ${name} quote source needs an API key that is not configured`);
+        if (!adapter) throw new KyroError("SOURCE_NOT_CONFIGURED", `The ${name} quote source is not configured on this server: it needs an API key. Use source=chainlink or source=auto`);
         try {
           const quote = await run(name, () => adapter(input.symbol));
           return {
@@ -195,14 +247,14 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
           };
         } catch (error) {
           // Being busy says nothing about the source. Another one can mean a different price, so it is no way out.
-          if (!(error instanceof CanonError) || error.code === "OVERLOADED") throw error;
+          if (!(error instanceof KyroError) || error.code === "OVERLOADED") throw error;
           last = error;
           skipped.push({ source: name, code: error.code, reason: error.message });
         }
       }
       if (skipped.length === 1 && last) throw last;
       const outage = skipped.some((s) => s.code !== "NOT_FOUND");
-      throw new CanonError(outage ? "UPSTREAM_UNAVAILABLE" : "NOT_FOUND",
+      throw new KyroError(outage ? "UPSTREAM_UNAVAILABLE" : "NOT_FOUND",
         `No source could quote ${input.symbol}: ${skipped.map((s) => `${s.source}: ${s.reason}`).join("; ")}`);
     },
   };

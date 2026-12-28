@@ -1,6 +1,6 @@
 # Deployment
 
-Nothing in this repository deploys by itself. Every step that sends a transaction is marked.
+To put the API online without payments, follow [MAINNET.md](MAINNET.md) instead: it is much shorter. Nothing in this repository deploys by itself. Every step that sends a transaction is marked.
 
 ## 1. Check the network
 
@@ -21,7 +21,7 @@ Use a separate key for each role.
 | Deployer | ETH | Needed once |
 | Oracle signer | A little ETH | `ORACLE_PRIVATE_KEY`. Signs paid responses and sends checkpoints |
 | Free signer | Nothing | `FREE_SIGNER_PRIVATE_KEY`. Signs only what nobody paid for |
-| Two keepers | Nothing | `KEEPER_SIGNER_URL`, one each, at two administrators who are not KYRO's. See [The keepers](#the-keepers) |
+| Two keepers | Nothing | `KEEPER_SIGNER_URL`, one each, at two administrators who are not Kyro's. See [The keepers](#the-keepers) |
 | Publisher | A little ETH | `PUBLISHER_PRIVATE_KEY`, at the first keeper. Pays for the public register, and has no other power |
 | Facilitator | A little ETH | `X402_FACILITATOR_PRIVATE_KEY`, only if self-hosted. Payers can waste some of it, so keep little there and alert on the balance |
 
@@ -47,11 +47,11 @@ node tools/forge.mjs script script/Deploy.s.sol --rpc-url https://rpc.mainnet.ch
 Then deploy. **This sends irreversible transactions.** Import the deployer key into an encrypted keystore instead of putting it on the command line:
 
 ```bash
-cast wallet import canon-deployer --interactive   # cast is part of Foundry
-node tools/forge.mjs script script/Deploy.s.sol --rpc-url https://rpc.mainnet.chain.robinhood.com --account canon-deployer --broadcast
+cast wallet import kyro-deployer --interactive   # cast is part of Foundry
+node tools/forge.mjs script script/Deploy.s.sol --rpc-url https://rpc.mainnet.chain.robinhood.com --account kyro-deployer --broadcast
 ```
 
-The script refuses to run on any chain other than `CHAIN_ID` (4663 by default), and checks that the fee token has 6 decimals. Without a staking token it skips `CanonStaking`, and every caller is in the public tier.
+The script refuses to run on any chain other than `CHAIN_ID` (4663 by default), and checks that the fee token has 6 decimals. Without a staking token it skips `KyroStaking`, and every caller is in the public tier.
 
 Contracts can be verified on Blockscout with `forge verify-contract --verifier blockscout --verifier-url https://robinhoodchain.blockscout.com/api`.
 
@@ -61,12 +61,13 @@ Set at least these in production:
 
 ```
 NODE_ENV=production
+CHAIN_ID=4663
 HOST=0.0.0.0
 PUBLIC_API_URL=https://api.example.com
 CORS_ORIGINS=https://example.com
 TRUST_PROXY_HOPS=1
-DATABASE_URL=postgres://...
-WITNESS_DATABASE_URL=postgres://...
+DATABASE_URL=postgres://...?sslmode=verify-full
+WITNESS_DATABASE_URL=postgres://...?sslmode=verify-full
 OPERATOR_LIST=<version>:<hash>
 HISTORY_SIGNER_URL=https://...
 CHECKER_URL=https://...
@@ -74,19 +75,40 @@ CHECKER_TOKEN=...
 KEEPER_URLS=https://...,https://...
 ORACLE_PRIVATE_KEY=0x...
 FREE_SIGNER_PRIVATE_KEY=0x...
-RPC_URL=https://...
+RPC_URL=https://<your dedicated RPC provider>
 X402_ENFORCE=true
-X402_PAY_TO=<CanonFeeVault>
+X402_PAY_TO=<KyroFeeVault>
 X402_FACILITATOR_URL=https://...
-REGISTRY_ADDRESS=<CanonRegistry>
-STAKING_ADDRESS=<CanonStaking>
+REGISTRY_ADDRESS=<KyroRegistry>
+STAKING_ADDRESS=<KyroStaking>
 CHECKPOINT_INTERVAL_SECONDS=3600
 ```
 
 ```bash
 pnpm install --frozen-lockfile && pnpm build
-pnpm --filter @canon/api start
+pnpm --filter @kyro/api start
 ```
+
+On Robinhood Chain, with or without payments, the API ends before it listens, and says which settings are wrong, unless:
+
+- `NODE_TLS_REJECT_UNAUTHORIZED` is not `0`. That would accept every certificate, and with it false data from anybody on the way to the RPC provider. For a certificate from an authority of its own, set `NODE_EXTRA_CA_CERTS` to that authority's certificate.
+- `NODE_ENV` is `production`. Nothing, an empty value, `development` and `test` are all refused, whatever `HOST` and `PUBLIC_API_URL` say, because neither shows whether a proxy makes the API public.
+- `RPC_URL` is set, and is not the chain's public endpoint. Robinhood limits that one. Use a dedicated RPC provider.
+- `RPC_URL` and `RPC_URL_SECOND` have https. This includes a node on the same machine.
+- `RPC_URL` gives a valid answer within 30 seconds, and serves chain 4663. So **an API that restarts while the provider is down stays down**. Let your host start it again until it succeeds.
+
+Without payments, see [MAINNET.md](MAINNET.md): there the API signs with `FREE_SIGNER_PRIVATE_KEY` and refuses `ORACLE_PRIVATE_KEY`, needs `RPC_URL_FALLBACK`, and needs `CLIENT_IP_HEADER` or `TRUST_PROXY_HOPS`. Any one RPC provider that answers is enough for a start, and one that serves another chain refuses it.
+
+**Databases on Robinhood Chain are encrypted, in private networks too.** `DATABASE_URL` and `WITNESS_DATABASE_URL` end with `?sslmode=verify-full`, and nothing after the `?` may weaken that or name another server. If the provider signs certificates itself, save its authority's certificate and add `&sslrootcert=/path/to/ca.pem`. The certificate has to be for exactly the name or IP address that you connect to, so ask for that before you choose a host. The API does not start with a database in a file. Not covered yet: `WITNESS_OPERATOR_URL` and `WITNESS_ADMIN_URL`, and the databases of the checker and the keepers. Add `?sslmode=verify-full` to those yourself.
+
+Development on Robinhood Chain is another program, `pnpm dev`, which the build does not contain. It answers requests that come straight from its own machine, and refuses a public address and Kyro's keys. **Never put it behind a proxy.** It turns away what most proxies and tunnels pass on, but one that sends a local `Host` and no header of its own looks like a program on this machine. Whoever comes through that gets answers signed by a temporary key, which prove nothing about Kyro.
+
+With `X402_ENFORCE=true` there, it also needs:
+
+- `CHAIN_ID` to be set. `USDG_ADDRESS` is empty or the real one.
+- `X402_FACILITATOR_URL` with https.
+
+It then takes payments only once the witness, the checker and the operators' list allow it. Until then a paid call gets a 503 and nobody is charged.
 
 To keep ETH off the oracle key, set `CHECKPOINT_PRIVATE_KEY` to a second key that the owner has authorized with `setSigner`. That key can then also sign responses, so protect it equally.
 
@@ -98,7 +120,7 @@ Paid calls need [the witness](ARCHITECTURE.md#the-witness). In production the AP
 
 It needs a Postgres server with a synchronous standby (`synchronous_standby_names`). Only Postgres 16 on Linux has been tested, and no managed service has been tested. To set it up:
 
-1. Create an empty database, and run `witness install` with `WITNESS_ADMIN_URL` set to its owner's login, and `DATABASE_URL` to the primary database. It refuses if that database was used with a witness before. Commands are run as `pnpm --filter @canon/api witness <command>`. `--without-standby` is for tests only.
+1. Create an empty database, and run `witness install` with `WITNESS_ADMIN_URL` set to its owner's login, and `DATABASE_URL` to the primary database. It refuses if that database was used with a witness before. Commands are run as `pnpm --filter @kyro/api witness <command>`. `--without-standby` is for tests only.
 2. Create one login for the API with the role `canon_witness_api`, one for the [payment checker](#the-payment-checker) with `canon_witness_checker`, and one for **each person** with `canon_witness_operator`. Nobody may hold two. Keep the owner's login offline: it can change anything.
 3. Give each person a login of their own to the primary database, that can read everything and change only the record of refunds. The API's login could write payments. Run this as the login that the API uses, after the API has started once:
 
@@ -129,7 +151,7 @@ It needs a Postgres server with a synchronous standby (`synchronous_standby_name
 | `its history cannot be believed` | Someone changed the witness, or put something back that the API never signed. **Do not confirm.** Keep both databases, and compare your export with `witness compare` |
 | The witness is gone for good, with its standby and backups | `witness install --replace-lost` in an empty database, then a first list that names the key which signed the lost history, then `import` and `resume`, as [below](#stopping-payments-and-putting-records-back). This keeps the witness's identity, without which a refund could be paid twice. Decisions that the primary database had not copied are lost |
 | The log says that the payment checker cannot be reached | Nobody new is charged. See [The payment checker](#the-payment-checker) |
-| `witness held` shows a payment as `unregistered` | It was taken while KYRO had no record of it at the witness. See [Late registration](#late-registration) |
+| `witness held` shows a payment as `unregistered` | It was taken while Kyro had no record of it at the witness. See [Late registration](#late-registration) |
 | One payment stays held for another reason | Compare its receipt, the chain and the logs. If it was never answered or refunded, `witness release <key>`, and another person approves. If it was never made, and cannot be any more, `witness void <key>`, which takes two and the checker |
 
 `confirm` states that **no decision was lost**. The commands refuse it when the histories visibly disagree, but they cannot see a loss on both sides. Read the provider's log of restarts and restores first.
@@ -141,7 +163,7 @@ It needs a Postgres server with a synchronous standby (`synchronous_standby_name
 1. Create its login with `CREATE ROLE <name> LOGIN PASSWORD '…' IN ROLE canon_witness_checker`.
 2. Put its key into a service of its own, as for [the API's history](#the-signed-history), and set `CHECKER_SIGNER_URL`. Two operators approve the key's address as `terms.checker`. No managed key service has been tested.
 3. Set `WITNESS_CHECKER_URL`, `OPERATOR_LIST`, `CHECKER_TOKEN`, `RESPONSE_SIGNER` (the address of the key that signs paid responses), and `CHECKER_RPC_URL` and `CHECKER_RPC_URL_SECOND`. In production the two must be different companies on the list of operators, and best not the API's provider either. It does not start in production with any key or database of the API's in its settings.
-4. Run `pnpm --filter @canon/checker start`. It listens on `CHECKER_HOST` and `CHECKER_PORT` for the API only, so put TLS and a private network in front. `/health` returns 200 while it works. Run one of them: two do no harm, and get in each other's way.
+4. Run `pnpm --filter @kyro/checker start`. It listens on `CHECKER_HOST` and `CHECKER_PORT` for the API only, so put TLS and a private network in front. `/health` returns 200 while it works. Run one of them: two do no harm, and get in each other's way.
 5. Set `CHECKER_URL` and `CHECKER_TOKEN` for the API.
 6. **Then each operator makes a new `witness export`.** Once the checker has begun, a copy of the history without its signature can no longer be put back.
 
@@ -156,17 +178,17 @@ If its key is lost or stolen, `witness freeze`, then two operators approve a lis
 
 ### The keepers
 
-[The keepers](ARCHITECTURE.md#the-keepers) are two copies of `apps/keeper`. Without both of them nobody is charged, and without what they sign no client takes a paid response. They are worth something only if KYRO cannot change them. **You have to make sure** that each one runs under another administrator, best another organisation, with its own database, key service and RPC provider. Nothing can check that.
+[The keepers](ARCHITECTURE.md#the-keepers) are two copies of `apps/keeper`. Without both of them nobody is charged, and without what they sign no client takes a paid response. They are worth something only if Kyro cannot change them. **You have to make sure** that each one runs under another administrator, best another organisation, with its own database, key service and RPC provider. Nothing can check that.
 
-> **Nothing of this has ever run anywhere but on one machine, with a local chain as the public register.** KYRO can turn a local chain back, so that shows how it works, and not that it protects. The register on mainnet needs a deployment of its own, which nobody has decided on yet.
+> **Nothing of this has ever run anywhere but on one machine, with a local chain as the public register.** Kyro can turn a local chain back, so that shows how it works, and not that it protects. The register on mainnet needs a deployment of its own, which nobody has decided on yet.
 
-1. **The register**: a second `CanonRegistry`, only for this. Never use the one in `REGISTRY_ADDRESS`: receipts in it would look like lost outcomes, and stop the keepers. The API refuses that. Its owner allows the publisher's address with `setSigner`.
+1. **The register**: a second `KyroRegistry`, only for this. Never use the one in `REGISTRY_ADDRESS`: receipts in it would look like lost outcomes, and stop the keepers. The API refuses that. Its owner allows the publisher's address with `setSigner`.
 2. **Each keeper, at its own administrator:**
-   - An empty Postgres database. Run `keeper install` with the owner's login in `KEEPER_ADMIN_URL`, then `CREATE ROLE <name> LOGIN PASSWORD '…' IN ROLE canon_keeper_service`. Commands are run as `pnpm --filter @canon/keeper keeper <command>`. Keep the owner's login offline.
+   - An empty Postgres database. Run `keeper install` with the owner's login in `KEEPER_ADMIN_URL`, then `CREATE ROLE <name> LOGIN PASSWORD '…' IN ROLE canon_keeper_service`. Commands are run as `pnpm --filter @kyro/keeper keeper <command>`. Keep the owner's login offline.
    - `KEEPER_NUMBER` (1 or 2), `KEEPER_DATABASE_URL`, `KEEPER_PEER_URL` (the other one), `KEEPER_RPC_URL`, `KEEPER_SIGNER_URL` and `OPERATOR_LIST`. The first one also gets `PUBLISHER_PRIVATE_KEY`. A keeper does not start in production with any key or database of the API's or the checker's in its settings.
 3. **Two operators approve a list** with `terms.register`: `contract`, `since` (the block at which to begin reading), `publisher`, `keepers` (both addresses, the first one first), `api` (the address of `ORACLE_PRIVATE_KEY`) and `free` (the address of `FREE_SIGNER_PRIVATE_KEY`). A later list can change the keys, and never leave the register or replace it. If there were payments before, the same list needs `terms.archive`: see [The changeover](#the-changeover).
 4. **Set `OPERATOR_LIST` to this list**, for the API, the checker, both keepers, the website, and in your documentation for clients. Set `KEEPER_LIST_FILE` at the first keeper to a file with it, for its first start.
-5. Run `pnpm --filter @canon/keeper start` at each, and put TLS in front. What they show is public, so clients can ask them too. Each needs the other one for its first start.
+5. Run `pnpm --filter @kyro/keeper start` at each, and put TLS in front. What they show is public, so clients can ask them too. Each needs the other one for its first start.
 6. Set `KEEPER_URLS` for the API and the checker, the first keeper first. Restart the checker, and then the API.
 7. After every later list, one operator runs `operator publish`. After a revocation, set `OPERATOR_LIST` everywhere again, because a client that trusts an older list follows it only by the signatures of the operators in it.
 
@@ -191,9 +213,9 @@ If the witness lost a decision that the keepers have, the payer still gets the s
 
 ### The changeover
 
-From `canon/2`, in which one signature was all that a response had, to `canon/3`. **The order matters**:
+From `canon/2` or `canon/3` to `kyro.v1`. The names in every signature are different, so the witness, the keepers, the operators' lists and the contracts of the old deployment cannot go on under the new names: set up new ones, and keep the old ones to read. What changed is in [the migration](MIGRATION.md). **The order matters**:
 
-1. **Release the new clients first**: `@canon/core`, the website and the agents. Old clients refuse the new terms before they sign a payment, so they pay for nothing that they cannot check.
+1. **Release the new clients first**: `@kyro/core`, the website and the agents. Old clients refuse the new terms before they sign a payment, so they pay for nothing that they cannot check.
 2. Stop the API, and wait until it has nothing open: `refunds` and `witness held` are empty. Payments that are still open afterwards end as refunds.
 3. One operator runs `operator archive <file>`. It writes down every old response, and every decision at the witness, and prints the hash. It names what contradicts itself, and repairs nothing. Another one makes the same file from their own copy of the database, and compares the hash.
 4. Two operators approve the list with `terms.register` and `terms.archive`, with **new keys** for `api` and `free`. The archive can never be changed again.
@@ -207,7 +229,7 @@ No old record is changed or signed again, and payers can collect old responses a
 
 What one operator asks for and another approves is a message that **both sign with keys of their own**. A login alone approves nothing. The message names the deployment, the chain, the action, its target and content, the history that they looked at, and the list of operators. It counts once, and for an hour at most. The witness checks who, when and where. It cannot check signatures, so the API does before it goes on, and so does every command, each for itself. If one is not valid, the API stops, and stays stopped after a restart.
 
-**The list** names at least three operators, any two of whom can act together. It also holds what they agreed on: KYRO's vaults (keep the old ones in it), its tokens, the refund wallet, the price of each endpoint, the discounts, the keys that sign [the history](#the-signed-history), and what is known about the RPC providers. An API whose settings differ from it takes no payments. `OPERATOR_LIST` is the version and hash of a list that you trust. Get it **from the enrolment officer, on another way than the list itself**. Later lists are accepted if they follow from it, and an API needs a newer value only after someone was revoked.
+**The list** names at least three operators, any two of whom can act together. It also holds what they agreed on: Kyro's vaults (keep the old ones in it), its tokens, the refund wallet, the price of each endpoint, the discounts, the keys that sign [the history](#the-signed-history), and what is known about the RPC providers. An API whose settings differ from it takes no payments. `OPERATOR_LIST` is the version and hash of a list that you trust. Get it **from the enrolment officer, on another way than the list itself**. Later lists are accepted if they follow from it, and an API needs a newer value only after someone was revoked.
 
 > A signature shows that an enrolled **key** was used. It does not show that two **people** agreed. That three different people hold the keys is for the enrolment officer to make sure of, and nothing here can check it. **No hardware wallet and no managed key service has been tested**, only keys in software.
 
@@ -247,7 +269,7 @@ The API and the [payment checker](#the-payment-checker) sign each entry that the
 
 **A signature shows that the API proposed an entry. It is no proof that anyone paid**, and an API that was taken over can sign something false. `operator audit` compares with the chain.
 
-The key belongs in a service of its own. `HISTORY_SIGNER_URL` gets `{"typedData": …}` by POST, with `HISTORY_SIGNER_TOKEN` as a bearer token, and answers `{"signature": "0x…"}` within 3 seconds. Let it sign nothing but `CANON history` messages of your deployment. If it fails, nothing is recorded, and paid calls go on when it answers again. **Only a stand-in on the same machine has been tested**, and no managed key service.
+The key belongs in a service of its own. `HISTORY_SIGNER_URL` gets `{"typedData": …}` by POST, with `HISTORY_SIGNER_TOKEN` as a bearer token, and answers `{"signature": "0x…"}` within 3 seconds. Let it sign nothing but `KYRO history` messages of your deployment. If it fails, nothing is recorded, and paid calls go on when it answers again. **Only a stand-in on the same machine has been tested**, and no managed key service.
 
 - **To start**, put the key's address in the list as `terms.historyKey`. A later list can change it, and not remove it. Entries from before the first list with a key stay as they are, and count as "unsigned, adopted at baseline": nobody can show afterwards who wrote them.
 - **To change the key**, two operators approve a list with the new address. The API then stops until its service signs with the new key. What the old key signed before that entry stays valid, and it can sign nothing after it. If a list is approved and the service is not changed yet, nothing is lost: paid calls wait.
@@ -259,7 +281,7 @@ The key belongs in a service of its own. `HISTORY_SIGNER_URL` gets `{"typedData"
 | `witness verify <file>` | Whether a copy is genuine: the hashes, every approval, every signature of the API, and yours. It needs `OPERATOR_LIST` and no database |
 | `witness compare <file>` | What the copy has that the witness lost or changed, and what is new since |
 
-Everything that is left can be genuine and still not be all: if the end of the history is cut off, only a copy shows it. While the witness has less than your `OPERATOR_COPY`, the commands let you approve nothing but an import. This helps as long as someone has a newer copy. It does not replace a record that nobody at KYRO can change (M11).
+Everything that is left can be genuine and still not be all: if the end of the history is cut off, only a copy shows it. While the witness has less than your `OPERATOR_COPY`, the commands let you approve nothing but an import. This helps as long as someone has a newer copy. It does not replace a record that nobody at Kyro can change (M11).
 
 ### Stopping payments and putting records back
 
@@ -277,15 +299,15 @@ If the primary database's copy differs from the witness after an import, the API
 
 ### Late registration
 
-KYRO writes a payment down in its own database first, and then at the witness, before anyone is shown it. If it stops between the two, the witness does not know the payment. It normally expires unused. But whoever holds it can still submit it, and then KYRO was paid for a call that nobody may decide about.
+Kyro writes a payment down in its own database first, and then at the witness, before anyone is shown it. If it stops between the two, the witness does not know the payment. It normally expires unused. But whoever holds it can still submit it, and then Kyro was paid for a call that nobody may decide about.
 
-KYRO looks for such payments on every retry, and in the background. **The [payment checker](#the-payment-checker) registers one late only if its two RPC providers agree** that a finalized block has exactly this payment: the same payer, recipient, token, amount and authorization, in the same transaction and block. Then the payment is on `witness held` as `unregistered`, with its transaction, log index, block and block hash.
+Kyro looks for such payments on every retry, and in the background. **The [payment checker](#the-payment-checker) registers one late only if its two RPC providers agree** that a finalized block has exactly this payment: the same payer, recipient, token, amount and authorization, in the same transaction and block. Then the payment is on `witness held` as `unregistered`, with its transaction, log index, block and block hash.
 
 The API can only ask for this, and has no function for it at the witness. Nobody **can check that two providers are independent**: two companies can resell the same nodes. While the checker is gone nothing is registered late, and such payments are only reported.
 
 Late registration decides nothing. A late payment stays held, whatever `confirm` says and however often anything restarts, until two operators release it:
 
-1. Look at the transaction yourself, in a block explorer or with a third provider. Do not rely on the evidence that KYRO saved.
+1. Look at the transaction yourself, in a block explorer or with a third provider. Do not rely on the evidence that Kyro saved.
 2. Find out whether this payment was **ever answered or refunded**. Look in the logs, in backups of both databases, and for transfers from the refund wallet to the payer. If either database was restored, a decision may have been lost, and nothing in the software can show it.
 3. Only if you are sure that it was not: one person runs `witness release <key>`, and another `witness approve <number>`. If you are not sure, leave it held.
 
@@ -294,10 +316,10 @@ Then the payer gets the response by sending the same request again. If nobody co
 | The log says | What to do |
 | --- | --- |
 | `a payment was taken that the witness did not know` | Follow the steps above |
-| `a payment is not registered, and cannot be now: …` | Nothing was recorded. The providers contradict each other, one did not answer, or the checker is gone. KYRO tries again by itself. If it goes on, find out which provider is wrong |
+| `a payment is not registered, and cannot be now: …` | Nothing was recorded. The providers contradict each other, one did not answer, or the checker is gone. Kyro tries again by itself. If it goes on, find out which provider is wrong |
 | `contradicts its record at the witness` | Nothing was changed. Find out why before you release or close anything |
 
-A payment that KYRO's own database does not have is never registered. `refunds reconcile` lists transfers that no payment on record explains.
+A payment that Kyro's own database does not have is never registered. `refunds reconcile` lists transfers that no payment on record explains.
 
 ### Upgrading the witness
 
@@ -378,10 +400,10 @@ Balancer settings, sticky sessions and larger queues cannot give consistent prio
 
 ## 5. Run the web app
 
-Set `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_CANON_SIGNER` (the signer of **free** responses), `NEXT_PUBLIC_OPERATOR_LIST` and `NEXT_PUBLIC_CANON_VAULT` before building, because they are compiled in. Without the list the page never calls a paid response valid. It looks up payments at `NEXT_PUBLIC_RPC_URL`, which should be another provider than the API's. The page signs payments only to that vault, in USDG on Robinhood Chain, and up to `NEXT_PUBLIC_MAX_USDG_PER_CALL`, whatever the API answers. Without the vault it signs none.
+Set `NEXT_PUBLIC_CHAIN_ID` (4663 for Robinhood Chain; without it there is no build), `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_KYRO_SIGNER` (the signer of **free** responses), `NEXT_PUBLIC_OPERATOR_LIST` and `NEXT_PUBLIC_KYRO_VAULT` before building, because they are compiled in. Without the list the page never calls a paid response valid. It looks up payments at `NEXT_PUBLIC_RPC_URL`, which should be another provider than the API's. The page signs payments only to that vault, in USDG on Robinhood Chain, and up to `NEXT_PUBLIC_MAX_USDG_PER_CALL`, whatever the API answers. Without the vault it signs none.
 
 ```bash
-pnpm --filter @canon/core build && pnpm --filter @canon/web build && pnpm --filter @canon/web start
+pnpm --filter @kyro/core build && pnpm --filter @kyro/web build && pnpm --filter @kyro/web start
 ```
 
 ## 6. Confirm
@@ -398,7 +420,7 @@ pnpm --filter @canon/core build && pnpm --filter @canon/web build && pnpm --filt
 2. Two operators approve a list with another `terms.register.api`, and one runs `operator publish`. Change `ORACLE_PRIVATE_KEY` for the API and `RESPONSE_SIGNER` for the checker, and restart both. Old responses stay valid, because the keepers and the register have them. A leaked key alone can make no new one.
 3. Call `setSigner(oldSigner, false)`. If the key has leaked, do this first.
 
-**For free responses**: a list with another `terms.register.free`, then `FREE_SIGNER_PRIVATE_KEY`, `NEXT_PUBLIC_CANON_SIGNER`, and the address in your documentation. Whoever has a leaked one can sign free responses until each client has the new address.
+**For free responses**: a list with another `terms.register.free`, then `FREE_SIGNER_PRIVATE_KEY`, `NEXT_PUBLIC_KYRO_SIGNER`, and the address in your documentation. Whoever has a leaked one can sign free responses until each client has the new address.
 
 ## Refunds
 
@@ -414,7 +436,7 @@ Until then a refund that is due stays due. The software keeps the evidence, and 
 
 **Who owes it.** The operator of the API that took the payment, from the refund wallet. The amount is exactly what was paid, in USDG on the same chain, to the address that paid. Never send it anywhere else, whoever asks: the payer's address is the only proven identity.
 
-**What the tools check.** A refund mirrors exactly one finalized transfer into a vault of KYRO, back to the same payer, in the same token and amount. `refunds request`, `witness approve`, `refunds prepare` and `refunds sign` each look for that transfer themselves, by the payment's key at the witness and through **your own** `RPC_URL`. The amount is the one that came in, whatever was registered. They refuse if the vault or the token is not on the list of [operators](#operators), if the chain shows something else, or if the primary database does. So a payment that was made up in either database gets no refund. This protects only people who use these commands, with settings of their own.
+**What the tools check.** A refund mirrors exactly one finalized transfer into a vault of Kyro, back to the same payer, in the same token and amount. `refunds request`, `witness approve`, `refunds prepare` and `refunds sign` each look for that transfer themselves, by the payment's key at the witness and through **your own** `RPC_URL`. The amount is the one that came in, whatever was registered. They refuse if the vault or the token is not on the list of [operators](#operators), if the chain shows something else, or if the primary database does. So a payment that was made up in either database gets no refund. This protects only people who use these commands, with settings of their own.
 
 **What counts as paid.** Only a finalized block that holds exactly this transfer, made with exactly this refund's authorization. A transaction's success proves nothing, because USDG also reports success when it does nothing. Neither does an operator's word.
 
@@ -428,14 +450,14 @@ Until then a refund that is due stays due. The software keeps the evidence, and 
 | `refunded` | A finalized block shows it | Done |
 | `investigate` | The authorization was used up, without that transfer | Find out who made the multisig sign something else. Nothing further happens by itself |
 
-- **`paid_otherwise`** in `refunds list` means that the payer used the authorization to send KYRO another amount than was agreed. Money came in, so KYRO never says that nothing was charged. It delivers nothing. Two operators can end it with `refunds close`, and then what came in is due for a refund.
+- **`paid_otherwise`** in `refunds list` means that the payer used the authorization to send Kyro another amount than was agreed. Money came in, so Kyro never says that nothing was charged. It delivers nothing. Two operators can end it with `refunds close`, and then what came in is due for a refund.
 - `refunds check` compares every open refund with the chain. A refund that was only marked as `refunded` is reported and put back, and a real one is still possible. An authorization that expired unused, in a finalized block, can be prepared and signed again.
 - Each payment has one refund nonce for ever, made from its own data. So USDG itself refuses a second refund, even if every record was lost. That protects **one wallet**. So the wallet is part of the list of operators. A list with another one is refused while anything that the old one signed can still be paid. After the change, no refund is prepared for a day, and none that an old wallet has paid.
-- **Each owner of the multisig checks what they are to sign**, on a machine of their own: `operator check-refund <typed data file> <payment key> <transaction hash of the payment> <list file>`. It needs only the list, `OPERATOR_LIST` and an `RPC_URL`, and nothing from KYRO's servers. It shows that this returns one finalized payment, whole, to whoever made it. With `KEEPER_URLS` and `RPC_URL_SECOND` it also shows that the refund is in the public register, and that no response came before it. **Nothing forces an owner to check**: the multisig does not know any of this.
+- **Each owner of the multisig checks what they are to sign**, on a machine of their own: `operator check-refund <typed data file> <payment key> <transaction hash of the payment> <list file>`. It needs only the list, `OPERATOR_LIST` and an `RPC_URL`, and nothing from Kyro's servers. It shows that this returns one finalized payment, whole, to whoever made it. With `KEEPER_URLS` and `RPC_URL_SECOND` it also shows that the refund is in the public register, and that no response came before it. **Nothing forces an owner to check**: the multisig does not know any of this.
 - **A payer who can prove that their response cannot be read** gets a refund on record at the keepers. Showing it gives away the retrieval nonce of that one payment. **The witness cannot approve the payout yet**, because its decision is a response, and that needs a change to the witness. Until then such a case stays open, and nothing is paid.
 - If the code of the USDG contract changes, refunds stop until someone has reviewed it, and has updated `REVIEWED_USDG_CODE` in `packages/core/src/chain/evidence.ts`. The payment checker then confirms nothing either.
-- `refunds` lists every case with its evidence. `refunds reconcile <pay-to address> <first block>` lists transfers to KYRO that no payment on record explains. Run it after any loss of data. A payment by a stranger looks the same as one that was forgotten, so it only lists them.
-- All commands are run as `pnpm --filter @canon/api refunds <command>`. None holds a key or sends a transaction.
+- `refunds` lists every case with its evidence. `refunds reconcile <pay-to address> <first block>` lists transfers to Kyro that no payment on record explains. Run it after any loss of data. A payment by a stranger looks the same as one that was forgotten, so it only lists them.
+- All commands are run as `pnpm --filter @kyro/api refunds <command>`. None holds a key or sends a transaction.
 
 Alert on the log message `refund due`, and run `refunds` weekly. A `settled` row more than a few minutes old means that the payer has not come back, that signing fails, or that it is held. Decide how quickly you pay refunds, and publish that with your terms.
 
@@ -447,17 +469,17 @@ After restoring any backup, of the primary database or of the witness, follow [T
 
 ## Upgrading from canon/1
 
-The migration runs at startup and keeps old rows. Back up the database first, because it is not reversible. Old paid receipts stay, but their responses cannot be fetched. Any payment that was interrupted is checked against the chain again, and becomes a refund that is due if it was paid. An earlier `CanonRegistry` cannot verify `canon/2`, so deploy the new one. Clients must send a retrieval nonce with every payment.
+The migration runs at startup and keeps old rows. Back up the database first, because it is not reversible. Old paid receipts stay, but their responses cannot be fetched. Any payment that was interrupted is checked against the chain again, and becomes a refund that is due if it was paid. An earlier `KyroRegistry` cannot verify `canon/2`, so deploy the new one. Clients must send a retrieval nonce with every payment.
 
 ## Upgrading to finality checks
 
 The migration `0002_finality` adds one column at startup. Older paid receipts are then checked once against the chain, in batches of up to 1,000 every 30 seconds. The RPC must support the `finalized` block tag.
 
-The migration `0003_moved_payments` adds one more column, which stays empty unless a reorganization moves a payment. KYRO now sets `statement_timeout` and `idle_in_transaction_session_timeout` when it connects to Postgres. A connection pooler has to accept these; none has been tested.
+The migration `0003_moved_payments` adds one more column, which stays empty unless a reorganization moves a payment. Kyro now sets `statement_timeout` and `idle_in_transaction_session_timeout` when it connects to Postgres. A connection pooler has to accept these; none has been tested.
 
 ## Upgrading to phase 2
 
-The migrations `0004` to `0008` run at startup and add tables and columns. Back up first. Clients must make payments with `createCanonPayment`, because the nonce now names the deployment. Payments that were open before the upgrade are not known to the witness, so finish them first: turn payments off with `X402_ENFORCE=false`, wait until `refunds` lists nothing open, and then set `WITNESS_DATABASE_URL`. This order has not been tested on a real deployment, because none is known.
+The migrations `0004` to `0008` run at startup and add tables and columns. Back up first. Clients must make payments with `createKyroPayment`, because the nonce now names the deployment. Payments that were open before the upgrade are not known to the witness, so finish them first: turn payments off with `X402_ENFORCE=false`, wait until `refunds` lists nothing open, and then set `WITNESS_DATABASE_URL`. This order has not been tested on a real deployment, because none is known.
 
 ## Upgrading to phase 2.2
 
@@ -465,11 +487,11 @@ The migrations `0009_witness_identity` and `0010_held_since` each add one column
 
 ## Upgrading to phase 2.3
 
-The migration `0011_paid_otherwise` adds one column at startup. The witness needs version 6, and the API a [service that signs its history](#the-signed-history): follow [Upgrading the witness](#upgrading-the-witness). Operators need [keys and a list](#operators), and `OPERATOR_LIST` takes the place of `X402_PREVIOUS_PAY_TO` and `REFUND_WALLET_ADDRESS`. Give operators logins of their own to the primary database. Clients must pass `payTo` to `createCanonPayment`, and the website needs `NEXT_PUBLIC_CANON_VAULT`. Responses are now kept for 30 days instead of 5 minutes, so the database grows by the responses of 30 days, and holds them unencrypted.
+The migration `0011_paid_otherwise` adds one column at startup. The witness needs version 6, and the API a [service that signs its history](#the-signed-history): follow [Upgrading the witness](#upgrading-the-witness). Operators need [keys and a list](#operators), and `OPERATOR_LIST` takes the place of `X402_PREVIOUS_PAY_TO` and `REFUND_WALLET_ADDRESS`. Give operators logins of their own to the primary database. Clients must pass `payTo` to `createKyroPayment`, and the website needs `NEXT_PUBLIC_KYRO_VAULT`. Responses are now kept for 30 days instead of 5 minutes, so the database grows by the responses of 30 days, and holds them unencrypted.
 
 The payment checker came after that: the witness needs version 7, and the API needs a running [checker](#the-payment-checker), `CHECKER_URL`, `CHECKER_TOKEN` and a `FREE_SIGNER_PRIVATE_KEY`. The API no longer uses `RPC_URL_SECOND`. Free responses now have another signer than paid ones: `/v1/oracle/info` shows both.
 
-Then came the keepers, and `canon/3`. The migration `0012_keepers` adds two columns at startup: in which format each receipt was signed, and what the keepers signed about a payment. Older rows keep every value. The witness stays at version 7. Follow [The keepers](#the-keepers) and [The changeover](#the-changeover). Paid calls need `KEEPER_URLS` in production, and clients `verifyPaidResponse`.
+Then came the keepers, and `kyro.v1`. The migration `0012_keepers` adds two columns at startup: in which format each receipt was signed, and what the keepers signed about a payment. Older rows keep every value. The witness stays at version 7. Follow [The keepers](#the-keepers) and [The changeover](#the-changeover). Paid calls need `KEEPER_URLS` in production, and clients `verifyPaidResponse`.
 
 ## Moving from SQLite to Postgres
 

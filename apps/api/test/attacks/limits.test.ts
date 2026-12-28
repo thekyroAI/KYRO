@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { type Api, type Chain, USDG, accounts, key, startApi, startChain } from "../harness.js";
 import { WALLET, type Payment, accessHeaders, authorize, present, send, vaultBalance } from "./client.js";
 
@@ -68,7 +68,7 @@ it("rejects a shared range that is malformed or no narrower than a /64", async (
 it("does not let a noisy neighbour block a staked wallet", async () => {
   await chain.send("Fixtures", "MockToken", chain.stakeToken, "mint", [accounts.payer.address, 1000n]);
   await chain.send("Fixtures", "MockToken", chain.stakeToken, "approve", [chain.staking, 1000n], accounts.payer);
-  await chain.send("CanonStaking", "CanonStaking", chain.staking, "stake", [1000n], accounts.payer);
+  await chain.send("KyroStaking", "KyroStaking", chain.staking, "stake", [1000n], accounts.payer);
   await withApi({ STAKING_ADDRESS: chain.staking }, async (api) => {
     await allowed(api, 61, () => "2600:1f18::1");
     expect(await status(api, "2600:1f18::2")).toBe(429);
@@ -108,10 +108,10 @@ const REST: Request[] = [
 ];
 const mcp = (name: string, args: object, p: Payment) => ({
   method: "POST" as const, url: "/mcp", headers: { accept: "application/json, text/event-stream" },
-  payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "x402/payment": p.payload, "canon/retrieval-nonce": p.headers["x-canon-retrieval-nonce"] } } },
+  payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "x402/payment": p.payload, "kyro/retrieval-nonce": p.headers["x-kyro-retrieval-nonce"] } } },
 });
-const WALLET_TOOL = ["canon_wallet_state", { address: USDG }] as const;
-const TOOLS = [WALLET_TOOL, ["canon_tx_decode", { hash: HASH }], ["canon_stock_quote", { symbol: "AAPL" }], ["canon_dex_liquidity", { token: USDG }], ["canon_normalize", { format: "json", content: "[1]" }], ["canon_oracle_info", {}], ["canon_verify_receipt", { envelope: {} }]] as const;
+const WALLET_TOOL = ["kyro_wallet_state", { address: USDG }] as const;
+const TOOLS = [WALLET_TOOL, ["kyro_tx_decode", { hash: HASH }], ["kyro_stock_quote", { symbol: "AAPL" }], ["kyro_dex_liquidity", { token: USDG }], ["kyro_normalize", { format: "json", content: "[1]" }], ["kyro_oracle_info", {}], ["kyro_verify_receipt", { envelope: {} }]] as const;
 /** How many of these requests got past the limits. */
 async function past(api: Api, count: number, make: (i: number) => object): Promise<number> {
   let passed = 0;

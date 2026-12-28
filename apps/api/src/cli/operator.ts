@@ -27,7 +27,7 @@
  *   operator establish <message file> <list file> <name>=<signature>...   put a first or recovered list in force
  */
 import { readFileSync, writeFileSync } from "node:fs";
-import { type Agreed, type Approval, MAX_APPROVAL_SECONDS, type OperatorList, ZERO_HASH, approvalDigest, approvalProblem, approvalTypedData, canonicalJson, contentHash, createChain, enrolmentTypedData, listProblem, listText, parseList, randomNonce, type RefundRecord, readJournal, useEnvironmentProxy } from "@canon/core";
+import { type Agreed, type Approval, MAX_APPROVAL_SECONDS, type OperatorList, ZERO_HASH, approvalDigest, approvalProblem, approvalTypedData, canonicalJson, contentHash, createChain, enrolmentTypedData, listProblem, listText, parseList, randomNonce, type RefundRecord, readJournal, useEnvironmentProxy } from "@kyro/core";
 import { resolve } from "node:path";
 import pg from "pg";
 import { type Hex, hashTypedData } from "viem";

@@ -1,4 +1,4 @@
-import { signEnvelope } from "@canon/core";
+import { signEnvelope } from "@kyro/core";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, expect, it, vi } from "vitest";
 import { type ApiError, callOracle } from "../lib/api";
@@ -8,7 +8,7 @@ const signer = privateKeyToAccount(`0x${"11".repeat(32)}`);
 const nonce = `0x${"ab".repeat(32)}`;
 const now = new Date().toISOString();
 const payload = {
-  schemaVersion: "canon/3", endpoint: "/v1/normalize", sourceType: "inline", request: {}, sources: [{ name: "inline", type: "inline", role: "data", locator: null, fetchedAt: now, observedAt: null, maxAgeSeconds: 60, latencyMs: 0, blockNumber: null, contentHash: null }],
+  schemaVersion: "kyro.v1", endpoint: "/v1/normalize", sourceType: "inline", request: {}, sources: [{ name: "inline", type: "inline", role: "data", locator: null, fetchedAt: now, observedAt: null, maxAgeSeconds: 60, latencyMs: 0, blockNumber: null, contentHash: null }],
   observedAt: null, maxAgeSeconds: 60, isStale: true, data: { format: "json", recordPath: null, recordCount: 0, returnedCount: 0, fields: [], records: [] }, validation: { status: "passed", checks: [], warnings: [] },
 } as unknown as Parameters<typeof signEnvelope>[0];
 const sign = (paid: boolean) => signEnvelope(payload, { chainId: 4663, ttlSeconds: 300, nonce: `0x${"cd".repeat(32)}`, payment: paid ? { transactionHash: `0x${"ef".repeat(32)}`, authorizationNonce: nonce } : null }, signer);

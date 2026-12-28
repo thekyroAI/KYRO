@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from "node:http";
 import { type AddressInfo, type Server, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { x402Client } from "@x402/core/client";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -19,14 +19,14 @@ let facilitator: Awaited<ReturnType<typeof startFacilitator>>;
 let paid: Record<string, string>;
 const files: string[] = [];
 const database = () => {
-  const file = join(tmpdir(), `canon-${randomUUID()}.db`);
+  const file = join(tmpdir(), `kyro-${randomUUID()}.db`);
   files.push(file);
   return file;
 };
 beforeAll(async () => {
   chain = await startChain();
   facilitator = await startFacilitator(chain.rpcUrl, key(4), "facilitator-token");
-  paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "facilitator-token", TIER_RATE_LIMITS: "9000,9000,9000,9000" };
+  paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "facilitator-token", TIER_RATE_LIMITS: "9000,9001,9002,9003" };
 }, 60_000);
 afterEach(() => void vi.restoreAllMocks());
 afterAll(() => {
@@ -47,7 +47,7 @@ it("M1: 100 tool calls in one MCP request must not count as one", async () => {
   await new Promise<void>((resolve) => rpc.listen(0, "127.0.0.1", resolve));
   const api = await startApi({ RPC_URL: `http://127.0.0.1:${(rpc.address() as AddressInfo).port}` });
   try {
-    const calls = Array.from({ length: 100 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "tools/call", params: { name: "canon_wallet_state", arguments: { address: USDG } } }));
+    const calls = Array.from({ length: 100 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "tools/call", params: { name: "kyro_wallet_state", arguments: { address: USDG } } }));
     const response = await fetch(`${api.url}/mcp`, { ...post(JSON.stringify(calls)), headers: { ...post("").headers, accept: "application/json, text/event-stream" } });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ jsonrpc: "2.0", id: null, error: { code: -32600, message: expect.stringMatching(/one at a time/) } });
@@ -110,7 +110,7 @@ async function withTarpit(env: Record<string, string>, body: (api: Api, asked: (
   for (const name of ["HTTPS_PROXY", "https_proxy"]) vi.stubEnv(name, `http://127.0.0.1:${(tarpit.address() as AddressInfo).port}`);
   for (const name of ["NO_PROXY", "no_proxy"]) vi.stubEnv(name, "127.0.0.1");
   hosts.length = 0;
-  const api = await startApi({ RPC_URL: chain.rpcUrl, OUTBOUND_USE_ENV_PROXY: "true", HTTP_TIMEOUT_MS: "2000", TIER_RATE_LIMITS: "9000,9000,9000,9000", ...env });
+  const api = await startApi({ RPC_URL: chain.rpcUrl, OUTBOUND_USE_ENV_PROXY: "true", HTTP_TIMEOUT_MS: "2000", TIER_RATE_LIMITS: "9000,9001,9002,9003", ...env });
   try {
     await body(api, (host) => hosts.filter((h) => h.endsWith(host)).length);
   } finally {
@@ -156,7 +156,7 @@ it("M4: slow documents must not hold up onchain reads", () => withTarpit({}, asy
 }), 30_000);
 
 // M-1 of the phase 2 review: the SEC, Finnhub and Twelve Data were still asked in the slots meant for the chain.
-const PROVIDERS = { SEC_USER_AGENT: "test canon@example.com", FINNHUB_API_KEY: "f", TWELVE_DATA_API_KEY: "t" };
+const PROVIDERS = { SEC_USER_AGENT: "test kyro@example.com", FINNHUB_API_KEY: "f", TWELVE_DATA_API_KEY: "t" };
 const quote = (api: Api, remoteAddress: string, source: string) => api.app.inject({ url: `/v1/quote?symbol=ZZZ&source=${source}`, remoteAddress });
 const ASK: Record<string, { host: string; ask: (api: Api, from: string) => Promise<{ statusCode: number; body: string }> }> = {
   "the SEC by CIK": { host: "sec.gov", ask: (api, from) => normalizeAs(api, from, { format: "sec-edgar", cik: "320193" }) },
@@ -221,7 +221,7 @@ it("M10: one payment must not be served by two deployments that share an address
     const before = await vaultBalance(chain);
     for (let i = 0; i < 5; i++) {
       const p = await authorize(a);
-      const stolen = { ...p.headers, "x-canon-retrieval-nonce": randomNonce() };
+      const stolen = { ...p.headers, "x-kyro-retrieval-nonce": randomNonce() };
       // Neither the payer nor a stranger gets anything from the other deployment, before or after it is taken.
       const [own, theirs, others] = await Promise.all([send(a, p.headers), send(b, p.headers), send(b, stolen)]);
       // 502 if it is taken just while the other one looks. Then the answer has to say that it may have been charged.
@@ -241,13 +241,13 @@ it("M10: one payment must not be served by two deployments that share an address
   }
 });
 
-it("M10: a payment that CANON first sees after it was taken needs the payer's secret, and is found however it is old", async () => {
+it("M10: a payment that Kyro first sees after it was taken needs the payer's secret, and is found however it is old", async () => {
   const api = await startApi(paid);
   try {
     const [p, old] = [await authorize(api), await authorize(api)];
     const { transactionHash } = await submitDirectly(chain, p);
     // Everything about the payment is public now, except the secret.
-    expect((await send(api, { ...p.headers, "x-canon-retrieval-nonce": randomNonce() })).body.error.code).toBe("PAYMENT_HELD");
+    expect((await send(api, { ...p.headers, "x-kyro-retrieval-nonce": randomNonce() })).body.error.code).toBe("PAYMENT_HELD");
     await chain.test.mine({ blocks: 300 });
     const answer = await send(api, p.headers);
     expect([answer.status, answer.body.attestation?.paymentTransactionHash]).toEqual([200, transactionHash]);
@@ -277,7 +277,7 @@ it("M10: refuses, without charging, a payment made by a client that chose the no
 });
 
 // Copying a file is how SQLite is restored. Postgres is restored by other means, with the same effect on these rows.
-it("M13: payments that arrive together must all settle when CANON runs the facilitator", async () => {
+it("M13: payments that arrive together must all settle when Kyro runs the facilitator", async () => {
   const { X402_FACILITATOR_URL: _, X402_FACILITATOR_TOKEN: __, ...rest } = paid;
   const api = await startApi({ ...rest, X402_FACILITATOR_PRIVATE_KEY: key(4) });
   try {
@@ -329,7 +329,7 @@ it("M12: turning payments off must not strand paid responses, and no longer char
     expect([refused.status, refused.body.error.message]).toEqual([502, expect.stringMatching(/turned off.*without a payment/)]);
     // New calls are free, with or without a payment, and a stranger still needs the secret.
     for (const headers of [{}, unseen.headers]) expect((await send(second, headers)).body.attestation.paymentTransactionHash).toBeNull();
-    expect((await send(second, { ...done.headers, "x-canon-retrieval-nonce": randomNonce() })).status).toBe(403);
+    expect((await send(second, { ...done.headers, "x-kyro-retrieval-nonce": randomNonce() })).status).toBe(403);
     expect(facilitator.calls.length).toBe(calls);
     expect(await vaultBalance(chain)).toBe(charged);
     // A charge that was already on its way still buys its response.

@@ -68,7 +68,7 @@ describe("matching a payment to its authorization", () => {
   });
 });
 
-describe("checking an envelope's payment without trusting CANON", () => {
+describe("checking an envelope's payment without trusting Kyro", () => {
   const envelope = (hash: Hex | null, nonce: Hex | null) => ({ attestation: { paymentTransactionHash: hash, paymentAuthorizationNonce: nonce } }) as Pick<CanonicalEnvelope, "attestation">;
   const client = (logs: Log[] | null, status = "success") =>
     ({

@@ -1,12 +1,11 @@
 // The door of the staging stack: what gets through to the test chain, and who gets in.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createCanonPayment } from "@canon/core/pay";
-import { type Hex, createPublicClient, createWalletClient, defineChain, http, parseEther, recoverTypedDataAddress } from "viem";
+import { type Hex, createPublicClient, createWalletClient, defineChain, encodeFunctionData, erc20Abi, http, parseEther } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Chain, accounts, startChain } from "./harness.js";
-import { type DemoWallet, LIMITS, Limiter, RPC_METHODS, isAllowed, payFor, rpcProblem, startGateway, visitorOf, visitorRpcProblem } from "./staging-gateway.js";
+import { LIMITS, Limiter, RPC_METHODS, isAllowed, mcpRequest, rpcProblem, startGateway, visitorOf, visitorRpcProblem } from "./staging-gateway.js";
 
 const PASSWORD = "a shared: password";
 const basic = (text: string) => ({ authorization: `Basic ${Buffer.from(text).toString("base64")}` });
@@ -92,41 +91,17 @@ describe("the door of the staging stack", () => {
 });
 
 const [token, vault, register] = ["11", "22", "33"].map((byte) => `0x${byte.repeat(20)}` as Hex) as [Hex, Hex, Hex];
-const [ticket, payer] = [privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey())];
-const wallet: DemoWallet = { ticket: ticket.address, payer, chainId: 846_630_999, asset: token, vault, most: 50_000n };
-const terms = (more = {}) => ({
-  x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:846630999", asset: token, amount: "10000", payTo: vault, maxTimeoutSeconds: 300,
-    extra: { name: "Global Dollar", version: "1", canon: { scheme: "CANON payment/2", api: "https://a.example", deployment: "d", epoch: "e" } }, ...more }],
-});
-const asked = (signer = ticket, more = {}) => createCanonPayment(terms(more), signer, { chainId: 846_630_999, asset: token, maxAmount: 10n ** 9n, payTo: vault });
-const decode = (header: string) => JSON.parse(Buffer.from(header, "base64").toString());
-const encode = (payment: unknown) => Buffer.from(JSON.stringify(payment)).toString("base64");
 
-describe("the wallet of the public demo", () => {
-  it("signs in place of the ticket, and changes nothing but who pays", async () => {
-    const { headers } = await asked();
-    const [before, header] = [decode(headers["PAYMENT-SIGNATURE"]), (await payFor(headers["PAYMENT-SIGNATURE"], wallet)) as string];
-    const after = decode(header);
-    expect(after.payload.authorization).toEqual({ ...before.payload.authorization, from: payer.address });
-    expect(after.accepted).toEqual(before.accepted);
-    const { signature, authorization: a } = after.payload;
-    const types = { TransferWithAuthorization: [["from", "address"], ["to", "address"], ["value", "uint256"], ["validAfter", "uint256"], ["validBefore", "uint256"], ["nonce", "bytes32"]].map(([name, type]) => ({ name, type })) } as const;
-    const by = (chainId: number) => recoverTypedDataAddress({ domain: { name: "Global Dollar", version: "1", chainId, verifyingContract: token }, types, primaryType: "TransferWithAuthorization", message: a, signature } as never);
-    expect(await by(846_630_999)).toBe(payer.address);
-    expect(await by(4663)).not.toBe(payer.address);
-    expect(await payFor(headers["PAYMENT-SIGNATURE"], wallet), "asking again is no second payment").toBe(header);
+describe("what an MCP client may ask without the password", () => {
+  const call = (name: string, args: unknown = {}, meta?: unknown) => mcpRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, ...(meta !== undefined && { _meta: meta }) } });
+  it("lets the protocol and every tool through, and counts payments", () => {
+    for (const method of ["initialize", "ping", "tools/list", "notifications/initialized"]) expect(mcpRequest({ jsonrpc: "2.0", method }), method).toEqual({ isPaid: false });
+    expect(call("kyro_stock_quote", { symbol: "AAPL" })).toEqual({ isPaid: false });
+    expect(call("kyro_normalize", { format: "csv", content: "a" }, { "x402/payment": {} })).toEqual({ isPaid: true });
   });
-
-  it("signs nothing else", async () => {
-    const good = decode((await asked()).headers["PAYMENT-SIGNATURE"]);
-    const [a, t] = [good.payload.authorization, good.accepted];
-    const wrong = [
-      { ...a, to: payer.address }, { ...a, value: "50001" }, { ...a, value: "0" }, { ...a, value: "-1" }, { ...a, value: 10000 }, { ...a, value: "9".repeat(80) }, { ...a, validAfter: "1" }, { ...a, validBefore: "x" }, { ...a, nonce: "0x1" }, { ...a, to: null },
-    ].map((authorization) => ({ ...good, payload: { authorization } }));
-    for (const accepted of [{ ...t, network: "eip155:4663" }, { ...t, asset: vault }, { ...t, payTo: token }, { ...t, extra: null }, { ...t, extra: { name: 1, version: "1" } }, null]) wrong.push({ ...good, accepted });
-    for (const payment of [...wrong, null, 1, [], {}, { payload: null }]) expect(await payFor(encode(payment), wallet), JSON.stringify(payment)).toMatchObject({ status: 400 });
-    expect(await payFor("not base64 {", wallet)).toMatchObject({ status: 400 });
-    expect(await payFor((await asked(privateKeyToAccount(generatePrivateKey()))).headers["PAYMENT-SIGNATURE"], wallet)).toBeNull();
+  it("refuses the rest, and makes no exception from the rule for documents", () => {
+    for (const body of [null, 1, [], [{ method: "ping" }], {}, { method: 1 }, { method: "resources/read" }, { method: "notifications/../x" }]) expect(mcpRequest(body), JSON.stringify(body)).toHaveProperty("code");
+    for (const args of [{ format: "json", url: "https://example.com" }, { format: "sec-edgar", ticker: "AAPL" }, { content: "a", cik: "1" }, null, [], undefined]) expect(call("kyro_normalize", args), JSON.stringify(args)).toMatchObject({ status: 403 });
   });
 });
 
@@ -159,6 +134,7 @@ describe("the limits of the public demo", () => {
 describe("the door of the public demo", () => {
   type Seen = { method?: string; url?: string; headers: Record<string, unknown>; body: string };
   const seen: Seen[] = [];
+  const given: Hex[] = [];
   let chain: Chain;
   let behind: string;
   const open: Awaited<ReturnType<typeof startGateway>>[] = [];
@@ -179,7 +155,7 @@ describe("the door of the public demo", () => {
   const start = async (limits: Partial<typeof LIMITS> = {}, ready = true) => {
     const gateway = await startGateway({ host: "127.0.0.1", port: 0, password: PASSWORD, access: "public", limits });
     open.push(gateway);
-    const parts = { web: behind, api: behind, rpc: chain.rpcUrl, wallet, contracts: { register, token } };
+    const parts = { web: behind, api: behind, rpc: chain.rpcUrl, contracts: { register, token }, faucet: async (address: Hex) => (given.push(address), { transactionHash: null, amount: "0.05" }) };
     if (ready) gateway.open(parts);
     return { base: `http://127.0.0.1:${gateway.port}`, open: () => gateway.open(parts) };
   };
@@ -192,20 +168,48 @@ describe("the door of the public demo", () => {
 
   it("opens the website and what its pages read, and nothing asks for a password", async () => {
     const { base } = await start();
-    for (const path of ["/", "/sandbox", "/receipts", "/_next/static/a.js", "/api/v1/stats", "/api/v1/receipts?limit=5", "/api/v1/receipts/abc-1", "/api/v1/oracle/info", "/api/v1/operators", "/api/openapi.json", "/api/llms.txt", "/api/v1/quote?symbol=A", "/api/v1/dex/liquidity", "/api/v1/wallet/state", "/api/v1/tx/decode", "/healthz"])
+    for (const path of ["/", "/sandbox", "/receipts", "/_next/static/a.js", "/api/v1/stats", "/api/v1/receipts?limit=5", "/api/v1/receipts/abc-1", "/api/v1/oracle/info", "/api/v1/operators", "/api/openapi.json", "/api/llms.txt", "/api/v1/quote?symbol=A", "/api/v1/dex/liquidity", "/api/v1/wallet/state", "/api/v1/tx/decode", "/healthz", "/api/health", "/health", "/v1/stats", "/v1/quote?symbol=A", "/v1/receipts/abc-1", "/openapi.json", "/llms.txt", "/verify", "/mcp"])
       expect(await status(fetch(base + path)), path).toBe(200);
+    for (const path of ["/api/mcp", "/mcp"]) expect(await status(fetch(base + path, post({ jsonrpc: "2.0", id: 1, method: "tools/list" }))), path).toBe(200);
+    expect(await status(fetch(`${base}/verify`, post({ envelope: {} })))).toBe(200);
     expect(await status(fetch(`${base}/api/v1/verify`, post({ envelope: {} })))).toBe(200);
     expect(await status(fetch(`${base}/api/v1/normalize`, post({ format: "csv", content: "a,b" })))).toBe(200);
     expect(await status(fetch(base, { headers: basic("me:wrong") })), "a wrong password is a visitor").toBe(200);
     expect((await fetch(base)).headers.get("x-robots-tag")).toContain("noindex");
   });
 
+  it("sends each address to the part that answers it, and a preflight to the API", async () => {
+    const { base } = await start();
+    const at = async (path: string, init?: RequestInit) => ((await fetch(base + path, init)).status, `${seen.at(-1)?.method} ${seen.at(-1)?.url}`);
+    const page = { headers: { accept: "text/html,*/*" } };
+    expect(await at("/v1/quote?symbol=A&x=1")).toBe("GET /v1/quote?symbol=A&x=1");
+    expect(await at("/health")).toBe("GET /health");
+    expect(await at("/mcp", page)).toBe("GET /mcp");
+    expect(seen.at(-1)?.headers.accept).toContain("text/html");
+    expect(await at("/mcp?_rsc=1", { headers: { rsc: "1" } }), "the website loads its page ahead").toBe("GET /mcp?_rsc=1");
+    expect(await at("/verify", post({ envelope: {} }))).toBe("POST /v1/verify");
+    expect(await at("/verify", page)).toBe("GET /verify");
+    for (const path of ["/api/v1/quote", "/v1/verify", "/api/mcp", "/mcp", "/verify"]) expect(await at(path, { method: "OPTIONS", headers: { origin: "https://a.example", "access-control-request-method": "POST", "access-control-request-headers": "content-type" } }), path).toMatch(/^OPTIONS \/(v1|mcp)/);
+    expect(seen.at(-1)?.headers).toMatchObject({ origin: "https://a.example", "access-control-request-method": "POST" });
+  });
+
+  it("gives test tokens to the address that asks, only so often", async () => {
+    const { base } = await start({ fund: [2, 40] });
+    const ask = (body: unknown) => fetch(`${base}/api/demo/fund`, post(body));
+    for (const body of ["{", {}, { address: "0x1" }, { address: `0x${"0".repeat(40)}` }, { address: [token] }]) expect((await ask(body)).status, JSON.stringify(body)).toBe(400);
+    expect((await fetch(`${base}/api/demo/fund`)).status).toBe(405);
+    expect(given).toEqual([]);
+    expect(await (await ask({ address: token })).json()).toEqual({ transactionHash: null, amount: "0.05" });
+    expect([(await ask({ address: token })).status, (await ask({ address: token })).status]).toEqual([200, 429]);
+    expect(given).toEqual([token, token]);
+  });
+
   it("keeps everything else closed, without a request behind it and without a question for the password", async () => {
     const { base } = await start();
     const before = seen.length;
     const closed: [string, RequestInit?][] = [
-      ["/api/mcp", post({})], ["/api/mcp"], ["/api/mcp", { method: "DELETE" }], ["/api"], ["/api/"], ["/api/health"], ["/api/metrics"], ["/api/admin"], ["/api/v1"], ["/api/v1/stats/"], ["/api//v1/stats"], ["/api/v1/receipts/a/b"], ["/api/v1/receipts/..%2f..%2fmcp"], ["/api/v1/%73tats"],
-      ["/api/v1/stats", post({})], ["/api/v1/quote", post({})], ["/api/v1/normalize"], ["/api/v1/stats", { method: "OPTIONS" }], ["/api/v1/quote", { method: "HEAD" }], ["/", post({})], ["/sandbox", { method: "PUT" }], ["/_next/image?url=%2Fa.png&w=3840&q=75"],
+      ["/api/mcp", post({})], ["/mcp", post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kyro_normalize", arguments: { format: "json", url: "https://example.com" } } })], ["/api"], ["/api/"], ["/api/metrics"], ["/metrics", post({})], ["/api/admin"], ["/v1/admin"], ["/api/admin", { method: "OPTIONS" }], ["/api/v1"], ["/api/v1/stats/"], ["/api//v1/stats"], ["/api/v1/receipts/a/b"], ["/api/v1/receipts/..%2f..%2fmcp"], ["/api/v1/%73tats"],
+      ["/api/v1/stats", post({})], ["/api/v1/quote", post({})], ["/api/v1/normalize"], ["/api/v1/quote", { method: "HEAD" }], ["/", post({})], ["/sandbox", { method: "PUT" }], ["/_next/image?url=%2Fa.png&w=3840&q=75"],
       ["/api/v1/normalize", post({ format: "json", url: "https://example.com" })], ["/api/v1/normalize", post({ format: "sec-edgar", ticker: "AAPL" })], ["/api/v1/normalize", post({ format: "sec-edgar", cik: "1" })],
       ["/api/v1/normalize", post({ format: "json", content: "{}", url: "https://example.com" })], ["/api/v1/normalize", post('{"content":"a","\\u0075rl":"https://example.com"}')], ["/api/v1/normalize", post([{ content: "a" }])], ["/api/v1/normalize", post("null")],
     ];
@@ -213,6 +217,7 @@ describe("the door of the public demo", () => {
       const answer = await fetch(base + path, { redirect: "manual", ...init });
       expect(answer.status, `${init?.method} ${path} ${init?.body}`).toBe(403);
       expect(answer.headers.get("www-authenticate")).toBeNull();
+      expect(answer.headers.get("access-control-allow-origin"), "a page elsewhere can read why").toBe("*");
       if (init?.method !== "HEAD") expect(await answer.json()).toMatchObject({ error: { code: "NOT_IN_PUBLIC_DEMO" } });
     }
     expect(await status(fetch(`${base}/api/v1/normalize`, post("{")))).toBe(400);
@@ -238,11 +243,13 @@ describe("the door of the public demo", () => {
 
   it("passes on nothing that a visitor says about who they are", async () => {
     const { base } = await start();
-    await fetch(`${base}/api/v1/stats`, { headers: { "x-forwarded-for": "6.6.6.6", forwarded: "for=6.6.6.6", "x-forwarded-host": "evil.example", cookie: "a=b", "x-real-ip": "203.0.113.9", "x-canon-nonce": "n" } });
+    await fetch(`${base}/api/v1/stats`, { headers: { "x-forwarded-for": "6.6.6.6", forwarded: "for=6.6.6.6", "x-forwarded-host": "evil.example", cookie: "a=b", "x-real-ip": "203.0.113.9", "x-kyro-nonce": "n", "x-kyro-wallet": "w", "x-kyro-operator": "o" } });
     const { headers } = seen.at(-1) as Seen;
     expect(headers["x-forwarded-for"]).toBe("203.0.113.9");
     expect(Object.keys(headers)).not.toEqual(expect.arrayContaining(["forwarded"]));
-    expect(JSON.stringify(headers)).not.toMatch(/6\.6\.6\.6|evil|cookie|nonce/);
+    expect(JSON.stringify(headers)).not.toMatch(/6\.6\.6\.6|evil|cookie|operator/);
+    // What the API itself checks goes through: whoever signs for a staked wallet gets its tier.
+    expect(headers).toMatchObject({ "x-kyro-nonce": "n", "x-kyro-wallet": "w" });
   });
 
   it("limits one visitor and all together, whatever X-Forwarded-For says", async () => {
@@ -256,20 +263,16 @@ describe("the door of the public demo", () => {
     expect([await health({ "x-real-ip": "203.0.113.5" }), await health()], "the hosting service still learns that it runs").toEqual([429, 200]);
   });
 
-  it("pays with the wallet, only for the ticket, only so often, and shows its key to nobody", async () => {
+  it("passes a payment on exactly as its payer signed it, only so often", async () => {
     const { base } = await start({ pay: [2, 40] });
-    const buy = async (signer = ticket, more = {}) => {
-      const { headers } = await asked(signer, more);
-      return fetch(`${base}/api/v1/quote?symbol=A`, { headers });
-    };
-    expect((await buy()).status).toBe(200);
-    const { headers } = seen.at(-1) as Seen;
-    expect(decode(headers["payment-signature"] as string).payload.authorization.from).toBe(payer.address);
-    expect(headers["x-canon-retrieval-nonce"]).toMatch(/^0x[0-9a-f]{64}$/);
+    const buy = (header: string) => fetch(`${base}/api/v1/quote?symbol=A`, { headers: { "payment-signature": header, "x-kyro-retrieval-nonce": "secret" } });
+    expect((await buy("signed-by-a-visitor")).status).toBe(200);
+    expect(seen.at(-1)?.headers).toMatchObject({ "payment-signature": "signed-by-a-visitor", "x-kyro-retrieval-nonce": "secret" });
     const before = seen.length;
-    expect([(await buy(privateKeyToAccount(generatePrivateKey()))).status, (await buy(ticket, { amount: "50001" })).status]).toEqual([403, 400]);
-    expect(seen).toHaveLength(before);
-    expect([(await buy()).status, (await buy()).status]).toEqual([200, 429]);
+    const overMcp = () => status(fetch(`${base}/mcp`, post({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kyro_stock_quote", arguments: {}, _meta: { "x402/payment": {} } } })));
+    expect([await overMcp(), await overMcp(), (await buy("x")).status], "one limit for both ways").toEqual([200, 429, 429]);
+    expect(seen).toHaveLength(before + 1);
+    expect(await status(fetch(`${base}/api/v1/quote?symbol=A`)), "asking for the price is no payment").toBe(200);
   });
 
   it("lets a visitor read only what a check of a response needs from the chain", async () => {
@@ -286,9 +289,11 @@ describe("the door of the public demo", () => {
     expect(await rpc(call("anvil_mine"), basic(`me:${PASSWORD}`)), "closed to everybody").toBe(403);
     const problem = (method: string, params: unknown[]) => visitorRpcProblem(call(method, params), { register, token });
     expect(problem("eth_call", [{ to: register, data: "0x01" }, "latest"])).toBeNull();
+    const balanceOf = encodeFunctionData({ abi: erc20Abi, functionName: "balanceOf", args: [vault] });
+    expect(problem("eth_call", [{ to: token, data: balanceOf }, "latest"])).toBeNull();
     expect(problem("eth_getLogs", [{ address: token, topics: [], fromBlock: "0x0", toBlock: "0x1" }])).toBeNull();
     for (const [method, params] of [
-      ["eth_call", [{ to: token, data: "0x01" }, "latest"]], ["eth_call", [{ to: register, data: "0x01", from: token }, "latest"]], ["eth_call", [{ data: "0x01" }]], ["eth_call", []], ["eth_call", [{ to: register, data: `0x${"0".repeat(1000)}` }]],
+      ["eth_call", [{ to: token, data: "0x01" }, "latest"]], ["eth_call", [{ to: token, data: `${balanceOf}00` }, "latest"]], ["eth_call", [{ to: vault, data: balanceOf }, "latest"]], ["eth_call", [{ to: register, data: "0x01", from: token }, "latest"]], ["eth_call", [{ data: "0x01" }]], ["eth_call", []], ["eth_call", [{ to: register, data: `0x${"0".repeat(1000)}` }]],
       ["eth_getLogs", [{}]], ["eth_getLogs", [{ address: [register, vault] }]], ["eth_getLogs", [{ address: vault }]], ["eth_getBlockByNumber", ["latest", true]], ["eth_getBlockByNumber", ["latest"]],
     ] as [string, unknown[]][]) expect(problem(method, params), JSON.stringify(params)).not.toBeNull();
     expect(await rpc(Array.from({ length: 21 }, () => call("eth_chainId")))).toBe(403);
@@ -300,7 +305,7 @@ describe("the door of the public demo", () => {
     const page = await fetch(base, { headers: { accept: "text/html" } });
     expect([page.status, page.headers.get("retry-after"), page.headers.get("cache-control")]).toEqual([503, "3", "no-store"]);
     const text = await page.text();
-    expect(text).toContain("KYRO is starting");
+    expect(text).toContain("Kyro is starting");
     expect(text).toContain('http-equiv="refresh"');
     expect(await status(fetch(`${base}/healthz`)), "not healthy before it is ready").toBe(503);
     expect(await (await fetch(`${base}/api/v1/stats`)).json()).toMatchObject({ error: { code: "STARTING" } });

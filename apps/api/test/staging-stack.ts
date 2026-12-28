@@ -8,13 +8,15 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Hex, parseUnits, toHex } from "viem";
+import { type Hex, formatUnits, parseUnits, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { startGateway } from "./staging-gateway.js";
+import { type Faucet, startGateway } from "./staging-gateway.js";
 import { KEEP_STATES, NEXT, STAGING_CHAIN_ID, WEB, fillIn, websiteEnv } from "./staging-website.js";
 
 const FORBIDDEN = [4663, 46630]; // Robinhood Chain and its public testnet
 const HEARTBEAT_MS = 30_000;
+/** Requests a minute for each staking tier. The highest is what the gateway lets through for one visitor, so all four are real. */
+const TIERS = "120,180,240,300";
 
 const fail = (why: string): never => {
   console.error(why);
@@ -67,13 +69,27 @@ try {
   if (running !== STAGING_CHAIN_ID || FORBIDDEN.includes(running)) throw new Error(`The chain says that its ID is ${running}, and it must be ${STAGING_CHAIN_ID}`);
 
   const market = await deployMarket(chain);
-  // It pays for what is bought on the website. Its key stays in this process, and only the gateway signs with it.
-  const wallet = privateKeyToAccount(generatePrivateKey());
-  await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [wallet.address, 1_000_000_000n]);
-  // For the website. Every visitor can read this key. Its address has nothing, and all it can do is ask the gateway for a payment.
-  const ticketKey = generatePrivateKey();
+  // It gives visitors' own test wallets something to pay with. Its key stays in this process, and signs nothing else.
+  const giver = privateKeyToAccount(generatePrivateKey());
+  await chain.test.setBalance({ address: giver.address, value: 10n ** 21n });
+  await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [giver.address, 1_000_000_000n]);
+  const gift = parseUnits("0.05", 6);
+  let last: Promise<unknown> = Promise.resolve();
+  /** One after the other, so that no two transactions have the same number. A wallet that has enough gets nothing more. */
+  const faucet: Faucet = (address) => {
+    const next = last.catch(() => {}).then(async () => {
+      const has = (await chain.read("MockUSDG", "MockUSDG", USDG, "balanceOf", [address])) as bigint;
+      const amount = has >= gift ? 0n : gift - has;
+      const receipt = amount ? await chain.send("MockUSDG", "MockUSDG", USDG, "transfer", [address, amount], giver) : null;
+      return { transactionHash: receipt?.transactionHash ?? null, amount: formatUnits(amount, 6) };
+    });
+    last = next;
+    return next;
+  };
 
-  const { feed } = (JSON.parse(market.env.EQUITY_LISTINGS) as { AAPL: { feed: Hex } }).AAPL;
+  // The other listings of the test market are there to fail, for tests. Nobody who visits should be offered them.
+  const { AAPL } = JSON.parse(market.env.EQUITY_LISTINGS) as { AAPL: { feed: Hex } };
+  const { feed } = AAPL;
   // A chain on which nobody does anything makes no blocks, and its data would look old. `updatedAt` is the third value of MockFeed.
   const beat = async () => {
     await chain.test.setStorageAt({ address: feed, index: 2, value: toHex(Math.floor(Date.now() / 1000), { size: 32 }) });
@@ -83,28 +99,28 @@ try {
   setInterval(() => void beat().catch((error: Error) => !stopping && console.error(`heartbeat: ${error.message}`)), HEARTBEAT_MS).unref();
 
   await world.start(/^active$/, {
-    ...market.env, PORT: String(apiPort), LOG_LEVEL: "warn", PUBLIC_API_URL: `${url}/api`, CORS_ORIGINS: url, REGISTRY_ADDRESS: chain.registry, STAKING_ADDRESS: chain.staking, CHECKPOINT_INTERVAL_SECONDS: "15",
+    USDG_ADDRESS: USDG, ...market.env, EQUITY_LISTINGS: JSON.stringify({ AAPL }), PORT: String(apiPort), LOG_LEVEL: "warn", PUBLIC_API_URL: `${url}/api`, TIER_RATE_LIMITS: TIERS, REGISTRY_ADDRESS: chain.registry, STAKING_ADDRESS: chain.staking, CHECKPOINT_INTERVAL_SECONDS: "15",
     // The gateway says who a visitor is, so that the API's limits for one caller are not for all of them together.
-    ...(access === "public" && { TRUST_PROXY_HOPS: "1" }),
+    CORS_ORIGINS: access === "public" ? "*" : url, ...(access === "public" && { TRUST_PROXY_HOPS: "1" }),
   });
 
   const { register } = world.list.terms;
   if (!register) throw new Error("The list of operators names no public register");
   const agents = {
-    CANON_CHAIN_ID: String(running), CANON_API_URL: `http://127.0.0.1:${apiPort}`, CANON_RPC_URL: chain.rpcUrl, CANON_SIGNER: privateKeyToAccount(FREE_KEY).address,
-    CANON_OPERATOR_LIST: pinText(world.list), CANON_VAULT: chain.vault, AGENT_PRIVATE_KEY: key(3), TREASURY_ADDRESS: chain.vault,
+    KYRO_CHAIN_ID: String(running), KYRO_API_URL: `http://127.0.0.1:${apiPort}`, KYRO_RPC_URL: chain.rpcUrl, KYRO_USDG_ADDRESS: USDG, KYRO_SIGNER: privateKeyToAccount(FREE_KEY).address,
+    KYRO_OPERATOR_LIST: pinText(world.list), KYRO_VAULT: chain.vault, AGENT_PRIVATE_KEY: key(3), TREASURY_ADDRESS: chain.vault,
   };
-  const agentFile = join(tmpdir(), "canon-staging-agents.env");
+  const agentFile = join(tmpdir(), "kyro-staging-agents.env");
   writeFileSync(agentFile, Object.entries(agents).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
 
-  // The website's settings. All of them can be read by every visitor, the ticket included.
+  // The website's settings. All of them can be read by every visitor.
   const site = {
-    NEXT_PUBLIC_CANON_SIGNER: agents.CANON_SIGNER, NEXT_PUBLIC_OPERATOR_LIST: agents.CANON_OPERATOR_LIST,
-    NEXT_PUBLIC_CANON_VAULT: chain.vault, NEXT_PUBLIC_TEST_WALLET_KEY: ticketKey, NEXT_PUBLIC_TEST_TOKEN: market.stock,
+    NEXT_PUBLIC_KYRO_SIGNER: agents.KYRO_SIGNER, NEXT_PUBLIC_OPERATOR_LIST: agents.KYRO_OPERATOR_LIST,
+    NEXT_PUBLIC_KYRO_VAULT: chain.vault, NEXT_PUBLIC_TEST_TOKEN: market.stock,
   };
   // For the same website on another host, which passes /api and /rpc on to here. Without the password, which is a secret.
-  const siteFile = join(tmpdir(), "canon-staging-website.env");
-  writeFileSync(siteFile, Object.entries({ NEXT_PUBLIC_API_URL: "/api", NEXT_PUBLIC_RPC_URL: "/rpc", NEXT_PUBLIC_CHAIN_ID: String(running), ...site, BACKEND_URL: url }).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
+  const siteFile = join(tmpdir(), "kyro-staging-website.env");
+  writeFileSync(siteFile, Object.entries({ NEXT_PUBLIC_API_URL: "/api", NEXT_PUBLIC_RPC_URL: "/rpc", NEXT_PUBLIC_CHAIN_ID: String(running), NEXT_PUBLIC_USDG_ADDRESS: USDG, ...site, BACKEND_URL: url }).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
 
   const run = (cwd: string, args: string[], env: NodeJS.ProcessEnv) => {
     const child = spawn(process.execPath, args, { cwd, stdio: ["ignore", "inherit", "inherit"], env });
@@ -126,11 +142,11 @@ try {
   }
   gateway.open({
     web: `http://127.0.0.1:${webPort}`, api: `http://127.0.0.1:${apiPort}`, rpc: chain.rpcUrl, contracts: { register: register.contract, token: USDG },
-    wallet: { ticket: privateKeyToAccount(ticketKey).address, payer: wallet, chainId: running, asset: USDG, vault: chain.vault, most: parseUnits("0.05", 6) },
+    faucet,
   });
 
   console.log(`
-KYRO staging: TEST DATA on chain ${running}, which is not Robinhood Chain (4663).
+Kyro staging: TEST DATA on chain ${running}, which is not Robinhood Chain (4663).
 
   Open      ${url}${access === "public" ? "   (PUBLIC: no password for the website and what its pages need)" : password ? "   (any user name, and STAGING_PASSWORD)" : ""}
   API       ${url}/api

@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { CanonError, type OperatorList, signerOf } from "@canon/core";
+import { KyroError, type OperatorList, signerOf } from "@kyro/core";
 import type { FastifyBaseLogger } from "fastify";
 import type { Client } from "pg";
 import type { Address, Hex, LocalAccount } from "viem";
 import { type Also, Grew, OperatorSession, Operators, Past, type Pin, type SignedEntry, checkOperators, isSigned, readLists, readSigned } from "./authority.js";
 import type { Store, WitnessEntry } from "./db/store.js";
+import { connectionTo } from "./db/tls.js";
 import type { ReleaseAnswer, ReleaseRequest } from "./release.js";
 
 /** Where a finalized block has a payment. */
@@ -74,7 +75,7 @@ export class PrimaryDecider implements Decider {
   async ready(): Promise<void> {
     this.#used ??= this.store.usedWitness();
     this.#used.catch(() => (this.#used = null));
-    if (await this.#used) throw new CanonError("UPSTREAM_UNAVAILABLE", "This database was used with a witness, and WITNESS_DATABASE_URL is not set");
+    if (await this.#used) throw new KyroError("UPSTREAM_UNAVAILABLE", "This database was used with a witness, and WITNESS_DATABASE_URL is not set");
   }
   async register(): Promise<Standing> {
     await this.ready();
@@ -166,7 +167,7 @@ const ENTRY_TYPES = {
 const EXPORT_TYPES = {
   Copy: [{ name: "deployment", type: "string" }, { name: "seq", type: "uint256" }, { name: "head", type: "bytes32" }, { name: "digest", type: "bytes32" }, { name: "person", type: "string" }, { name: "at", type: "uint256" }],
 } as const;
-const domain = (chainId: number) => ({ name: "CANON history", version: "1", chainId }) as const;
+const domain = (chainId: number) => ({ name: "KYRO history", version: "1", chainId }) as const;
 interface Proposed {
   deployment: string;
   chainId: number;
@@ -403,7 +404,7 @@ type Query = (text: string, values?: unknown[]) => Promise<unknown[]>;
 /** A copy of everything that is needed to check the history without a database, signed by the operator who made it. */
 export interface CopyFile {
   copy: {
-    format: "CANON history/1";
+    format: "KYRO history/1";
     deployment: string;
     chainId: number;
     seq: number;
@@ -426,7 +427,7 @@ const copyTypedData = ({ deployment, chainId, seq, head, person, at }: CopyFile[
 /** Reads a copy, and refuses one that was damaged. That it is genuine is for `verifyCopy` to say. */
 export function readCopy(path: string): CopyFile {
   const file = JSON.parse(readFileSync(path, "utf8")) as CopyFile;
-  if (file.copy?.format !== "CANON history/1" || digestOf(file.copy) !== file.digest) throw new Error("Refused: this is not a copy that `witness export` made, or it was changed since");
+  if (file.copy?.format !== "KYRO history/1" || digestOf(file.copy) !== file.digest) throw new Error("Refused: this is not a copy that `witness export` made, or it was changed since");
   return file;
 }
 export const readerOf = (entries: WitnessEntry[]): ReadEntries => async (after) => entries.slice(after, after + PAGE);
@@ -557,7 +558,7 @@ export async function makeCopy(query: Query, pin: Pin): Promise<CopyFile> {
     const imports: [number, string][] = [];
     for (const { seq, kind } of entries) if (kind === "import") imports.push([seq, (await importedBy(query)(seq)) ?? ""]);
     const copy: CopyFile["copy"] = {
-      format: "CANON history/1", deployment: session.list.deployment, chainId: session.list.chainId, ...session.at, person: me.person, at: Math.floor(Date.now() / 1000),
+      format: "KYRO history/1", deployment: session.list.deployment, chainId: session.list.chainId, ...session.at, person: me.person, at: Math.floor(Date.now() / 1000),
       entries, approvals: await readSigned(query, 0), lists: [...(await readLists(query))], imports,
     };
     const typed = copyTypedData(copy, digestOf(copy));
@@ -711,18 +712,18 @@ export class Witness implements Decider {
   #active(): Active {
     const state = this.#state;
     if (state.is === "active" && !state.blocked && !this.#open) return state;
-    throw new CanonError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable for the moment, because this instance cannot record decisions about payments. Retry later");
+    throw new KyroError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable for the moment, because this instance cannot record decisions about payments. Retry later");
   }
 
   /** Nobody is charged for what could not be decided. */
   #assertChecker(): void {
-    if (performance.now() - this.#checkerSeen > CHECKER_GONE_MS) throw new CanonError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable for the moment, because the payment checker cannot be reached. Payments already made are finished later. Retry with the same payment");
+    if (performance.now() - this.#checkerSeen > CHECKER_GONE_MS) throw new KyroError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable for the moment, because the payment checker cannot be reached. Payments already made are finished later. Retry with the same payment");
   }
 
   async identity(): Promise<{ id: string; epoch: string }> {
     const { deployment, epoch, minValidBefore } = this.#active();
-    if (Date.now() / 1000 + PAYMENT_TIMEOUT_SECONDS <= minValidBefore + 5) throw new CanonError("UPSTREAM_UNAVAILABLE", `Paid calls are unavailable until ${new Date(minValidBefore * 1000).toISOString()}, while earlier payments expire`);
-    if (!this.#trust().charges) throw new CanonError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable: the operators have no valid record that shows how independent the providers of the chain are");
+    if (Date.now() / 1000 + PAYMENT_TIMEOUT_SECONDS <= minValidBefore + 5) throw new KyroError("UPSTREAM_UNAVAILABLE", `Paid calls are unavailable until ${new Date(minValidBefore * 1000).toISOString()}, while earlier payments expire`);
+    if (!this.#trust().charges) throw new KyroError("UPSTREAM_UNAVAILABLE", "Paid calls are unavailable: the operators have no valid record that shows how independent the providers of the chain are");
     this.#assertChecker();
     return { id: deployment, epoch };
   }
@@ -730,7 +731,7 @@ export class Witness implements Decider {
   #trust = () => (this.#operators.current ? this.rules.trust(this.#operators.current) : { charges: false, claims: false });
   trustsChain = () => this.#trust().claims;
   #assertClaims(): void {
-    if (!this.trustsChain()) throw new CanonError("UPSTREAM_UNAVAILABLE", "What became of this payment cannot be decided now, because the operators have no valid record that shows how independent the providers of the chain are");
+    if (!this.trustsChain()) throw new KyroError("UPSTREAM_UNAVAILABLE", "What became of this payment cannot be decided now, because the operators have no valid record that shows how independent the providers of the chain are");
   }
 
   /** Asks the witness now if the last contact is too long ago to rely on its lease. */
@@ -772,10 +773,10 @@ export class Witness implements Decider {
     const why = answer.done ? "the witness does not have its confirmation" : answer.why;
     if (!answer.done && !answer.waits) {
       this.log.error({ key: payment.key, why }, "the checker refuses a response. People have to look at it");
-      throw new CanonError("PAYMENT_HELD", "The payment checker does not confirm this response, so the operator has to look at it");
+      throw new KyroError("PAYMENT_HELD", "The payment checker does not confirm this response, so the operator has to look at it");
     }
     this.log.warn({ key: payment.key, why }, "a response waits for the checker");
-    throw new CanonError("UPSTREAM_UNAVAILABLE", "This payment is on record, and its response waits until the payment checker has seen the payment as well. Retry with the same payment");
+    throw new KyroError("UPSTREAM_UNAVAILABLE", "This payment is on record, and its response waits until the payment checker has seen the payment as well. Retry with the same payment");
   }
 
   /** Decides nothing. Returns what is decided already. */
@@ -787,7 +788,7 @@ export class Witness implements Decider {
     if (row && !row.correction_hash) {
       const answer = await this.rules.checker.confirm(key, text);
       row = await propose();
-      if (row && !row.correction_hash) throw new CanonError("UPSTREAM_UNAVAILABLE", `The checker did not confirm a correction: ${answer.done ? "the witness does not have it" : answer.why}`);
+      if (row && !row.correction_hash) throw new KyroError("UPSTREAM_UNAVAILABLE", `The checker did not confirm a correction: ${answer.done ? "the witness does not have it" : answer.why}`);
     }
     if (!row) throw new Error("the payment was never registered");
     return { transactionHash: row.corrected_transaction as string, hash: row.correction_hash as string };
@@ -834,10 +835,12 @@ export class Witness implements Decider {
 
   async #connect(): Promise<Client> {
     const { default: pg } = await import("pg");
-    const client = new pg.Client({ connectionString: this.url, connectionTimeoutMillis: CALL_MS, query_timeout: QUERY_MS, statement_timeout: CALL_MS, keepAlive: true, application_name: "canon" });
+    const { config, check } = connectionTo(this.url);
+    const client = new pg.Client({ ...config, connectionTimeoutMillis: CALL_MS, query_timeout: QUERY_MS, statement_timeout: CALL_MS, keepAlive: true, application_name: "kyro" });
     client.on("error", () => this.#disconnect());
     client.on("notice", ({ severity }) => severity !== "NOTICE" && severity !== "INFO" && (this.#warned = true));
     await client.connect();
+    check(client);
     return client;
   }
 
@@ -1062,7 +1065,7 @@ export class Witness implements Decider {
         const signed = { ...about, head: nextHead(state.head, about) };
         const { at, signature, actor } = await this.#sign(state.head, signed).catch((cause: Error) => {
           this.log.error({ err: cause }, "an entry of the history could not be signed, so nothing was recorded");
-          throw new CanonError("UPSTREAM_UNAVAILABLE", "This payment could not be recorded. Retry with the same payment", { cause });
+          throw new KyroError("UPSTREAM_UNAVAILABLE", "This payment could not be recorded. Retry with the same payment", { cause });
         });
         const entry: WitnessEntry = { ...signed, actor };
         let row: Row;
@@ -1072,11 +1075,11 @@ export class Witness implements Decider {
         } catch (error) {
           const code = codeOf(error);
           if (code === "CW008") return null;
-          if (code === "CW005") throw new CanonError("PAYMENT_MISMATCH", "This authorization cannot be accepted: it must expire within 900 seconds, and not be from before a loss of records", { cause: error });
-          if (code === "CW013") throw new CanonError("PAYMENT_HELD", "The payer can still collect the response, so no refund can be decided yet", { cause: error });
+          if (code === "CW005") throw new KyroError("PAYMENT_MISMATCH", "This authorization cannot be accepted: it must expire within 900 seconds, and not be from before a loss of records", { cause: error });
+          if (code === "CW013") throw new KyroError("PAYMENT_HELD", "The payer can still collect the response, so no refund can be decided yet", { cause: error });
           if (code === "CW012") {
             this.log.error({ err: error, key: values[0] }, "what is asked for a payment contradicts its record at the witness. Nothing was changed, and people have to look at it");
-            throw new CanonError("PAYMENT_HELD", "What KYRO knows about this payment contradicts its record at the witness, so the operator has to look at it", { cause: error });
+            throw new KyroError("PAYMENT_HELD", "What Kyro knows about this payment contradicts its record at the witness, so the operator has to look at it", { cause: error });
           }
           // The lease ran out, which a renewal repairs, or an operator did something, which the renewal reads.
           const renew = code === "CW003" || code === "CW004";
@@ -1088,7 +1091,7 @@ export class Witness implements Decider {
             continue;
           }
           if (code === "CW004") this.#refused(error);
-          throw new CanonError("UPSTREAM_UNAVAILABLE", `This payment could not be recorded${this.#open ? " for certain" : ""}. Retry with the same payment`, { cause: error });
+          throw new KyroError("UPSTREAM_UNAVAILABLE", `This payment could not be recorded${this.#open ? " for certain" : ""}. Retry with the same payment`, { cause: error });
         }
         if (Number(row.seq) === state.seq && row.head === state.head) return row;
         if (Number(row.seq) !== entry.seq || row.head !== entry.head) {
@@ -1107,7 +1110,7 @@ export class Witness implements Decider {
     this.#proofs.note(entry);
     this.#uncopied.push(entry);
     await this.#copy().catch((error) => {
-      throw new CanonError("UPSTREAM_UNAVAILABLE", "This payment could not be recorded. Retry with the same payment", { cause: error });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", "This payment could not be recorded. Retry with the same payment", { cause: error });
     });
   }
 

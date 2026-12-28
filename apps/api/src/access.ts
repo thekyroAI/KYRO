@@ -1,4 +1,4 @@
-import { type ChainContext, CanonError, rpc } from "@canon/core";
+import { type ChainContext, KyroError, rpc } from "@kyro/core";
 import { type Address, type Hex, getAddress, isAddress, verifyTypedData } from "viem";
 import type { Config } from "./config.js";
 import { stakingAbi } from "./contracts.js";
@@ -31,23 +31,23 @@ export class AccessControl {
   ) {}
 
   async resolve(headers: Record<string, unknown>): Promise<Access> {
-    const [wallet, timestamp, signature] = ["x-canon-wallet", "x-canon-timestamp", "x-canon-signature"].map((h) => headers[h]);
+    const [wallet, timestamp, signature] = ["x-kyro-wallet", "x-kyro-timestamp", "x-kyro-signature"].map((h) => headers[h]);
     if (wallet === undefined && timestamp === undefined && signature === undefined) return { wallet: null, tier: 0 };
     if (typeof wallet !== "string" || !isAddress(wallet) || typeof timestamp !== "string" || !/^\d{10}$/.test(timestamp) || typeof signature !== "string")
-      throw new CanonError("UNAUTHORIZED", "Send all of x-canon-wallet, x-canon-timestamp (Unix seconds) and x-canon-signature");
+      throw new KyroError("UNAUTHORIZED", "Send all of x-kyro-wallet, x-kyro-timestamp (Unix seconds) and x-kyro-signature");
     if (Math.abs(Date.now() / 1000 - Number(timestamp)) > WINDOW_SECONDS)
-      throw new CanonError("UNAUTHORIZED", `x-canon-timestamp must be within ${WINDOW_SECONDS} seconds of now`);
+      throw new KyroError("UNAUTHORIZED", `x-kyro-timestamp must be within ${WINDOW_SECONDS} seconds of now`);
     const address = getAddress(wallet);
     const valid = await verifyTypedData({
       address,
-      domain: { name: "CANON Access", version: "1", chainId: this.config.chain.chainId },
+      domain: { name: "KYRO Access", version: "1", chainId: this.config.chain.chainId },
       types: ACCESS_TYPES,
       primaryType: "AccessRequest",
-      // Naming the audience stops a signature given to one CANON deployment from working at another.
+      // Naming the audience stops a signature given to one Kyro deployment from working at another.
       message: { wallet: address, audience: this.config.publicUrl, timestamp: BigInt(timestamp) },
       signature: signature as Hex,
     }).catch(() => false);
-    if (!valid) throw new CanonError("UNAUTHORIZED", "The access signature is not valid for this wallet");
+    if (!valid) throw new KyroError("UNAUTHORIZED", "The access signature is not valid for this wallet");
     return { wallet: address, tier: await this.#tier(address) };
   }
 

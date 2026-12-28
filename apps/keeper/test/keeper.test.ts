@@ -28,6 +28,14 @@ describe("the settings of a keeper", () => {
     expect(() => loadSettings({ ...base, [name]: value })).toThrow(new RegExp(name));
   });
 
+  it("does not mix two chains", () => {
+    const usdg = `0x${"12".repeat(20)}`;
+    expect(() => loadSettings({ ...base, KEEPER_RPC_URL: "https://rpc.testnet.chain.robinhood.com" })).toThrow(/KEEPER_RPC_URL: this belongs to Robinhood Chain Testnet, and CHAIN_ID is 4663/);
+    expect(() => loadSettings({ ...base, CHAIN_ID: "46630", USDG_ADDRESS: usdg, KEEPER_RPC_URL: "https://rpc.mainnet.chain.robinhood.com" })).toThrow(/KEEPER_RPC_URL: this belongs to Robinhood Chain,/);
+    expect(() => loadSettings({ ...base, CHAIN_ID: "46630" })).toThrow(/USDG_ADDRESS: required/);
+    expect(loadSettings({ ...base, CHAIN_ID: "46630", USDG_ADDRESS: usdg }).chain).toMatchObject({ chainId: 46630, rpcUrl: "https://rpc.one.test", usdg });
+  });
+
   it("lets only the first keeper publish", () => expect(() => loadSettings({ ...second, PUBLISHER_PRIVATE_KEY: other })).toThrow(/belongs to the first keeper/));
 
   it("refuses in production what would let one program make a response count, and plain http", () => {

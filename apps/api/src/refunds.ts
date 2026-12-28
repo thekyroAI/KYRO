@@ -1,4 +1,4 @@
-import { type Agreed, type ChainContext, CanonError, type Journal, type KeeperClient, type OperatorList, REVIEWED_USDG_CODE, type RefundRecord, type RegisterEntry, TRANSFER_WITH_AUTHORIZATION, authorizedTransfers, canonicalJson, claimOf, contentHash, createChain, judge, listText, matchPayment, paymentId, readJournal, readRegister, refundNonce, rpc, usdgCode } from "@canon/core";
+import { type Agreed, type ChainContext, KyroError, type Journal, type KeeperClient, type OperatorList, type RefundRecord, type RegisterEntry, TRANSFER_WITH_AUTHORIZATION, authorizedTransfers, canonicalJson, claimOf, contentHash, createChain, judge, listText, matchPayment, paymentId, readJournal, readRegister, refundNonce, rpc, usdgCode, reviewedUsdgCode } from "@kyro/core";
 import { type Address, type Hex, encodeFunctionData, getAddress, isAddressEqual } from "viem";
 import { type Operators, type Pin, chainTrust, parsePin } from "./authority.js";
 import type { Config } from "./config.js";
@@ -15,11 +15,11 @@ import type { PaymentRow, RefundRow, Store } from "./db/store.js";
  *   refunded     a finalized block holds exactly this transfer, made with exactly this authorization
  *   investigate  the authorization was used up without that transfer. People have to look
  *
- * A refund mirrors one payment: it returns exactly one finalized transfer into a known vault of CANON, to the same payer,
+ * A refund mirrors one payment: it returns exactly one finalized transfer into a known vault of Kyro, to the same payer,
  * in the same token and amount. That is read from the witness and the chain each time, through the operator's own
  * provider, and never taken from the primary database, which an attacker with the API's access can write.
  *
- * CANON never holds a key that could pay one, and never submits one. Whether a transaction succeeded is never taken as
+ * Kyro never holds a key that could pay one, and never submits one. Whether a transaction succeeded is never taken as
  * proof: USDG reports success for an authorization that was used before, and moves nothing.
  */
 
@@ -31,7 +31,7 @@ const [MIN_THRESHOLD, MIN_OWNERS] = [2n, 3];
 export { refundNonce };
 
 type Query = <T = Record<string, string>>(text: string, values?: unknown[]) => Promise<T[]>;
-const refuse = (message: string) => new CanonError("INVALID_REQUEST", message);
+const refuse = (message: string) => new KyroError("INVALID_REQUEST", message);
 const now = () => Math.floor(Date.now() / 1000);
 
 export type Fate = { is: "unused" } | { is: "expired" } | { is: "paid"; transactionHash: Hex; logIndex: number } | { is: "other"; why: string };
@@ -98,7 +98,7 @@ export function recordFrom(config: Config): OnRecord | null {
 export async function readBothJournals({ keepers, pin }: Pick<OnRecord, "keepers" | "pin">): Promise<Journal> {
   for (let tries = 0; ; tries++) {
     const [first, second] = await Promise.all(keepers.map((keeper) => readJournal(keeper, pin))).catch((error: Error) => {
-      throw new CanonError("UPSTREAM_UNAVAILABLE", `The journals of the keepers cannot be believed or read: ${error.message}`, { cause: error });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The journals of the keepers cannot be believed or read: ${error.message}`, { cause: error });
     }) as [Awaited<ReturnType<typeof readJournal>>, Awaited<ReturnType<typeof readJournal>>];
     if (first.journal.frozen !== null || second.journal.frozen !== null) throw refuse("The keepers were stopped, so nothing about payments is certain. Nothing can be refunded until two operators let them go on");
     if (first.state.number === 1 && second.state.number === 2 && first.journal.head === second.journal.head) return first.journal;
@@ -131,7 +131,7 @@ export async function assertRefundPublic(record: OnRecord, original: Original, w
     await chain.assertChain();
     const { number } = await rpc(chain.client.getBlock({ blockTag: "finalized" }));
     const { entries } = await readRegister(chain.client, journal.rules, { toBlock: number }).catch((error: Error) => {
-      throw new CanonError("UPSTREAM_UNAVAILABLE", `The public register cannot be read: ${error.message}`, { cause: error });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The public register cannot be read: ${error.message}`, { cause: error });
     });
     const { lost, unexplained } = journal.compare(entries);
     if (unexplained.length) throw refuse(`Nobody can explain entry ${unexplained[0]} of the public register, so it could hide an outcome of this payment`);
@@ -148,7 +148,7 @@ export async function assertRefundPublic(record: OnRecord, original: Original, w
   if (canonicalJson(a.slice(0, upTo)) !== canonicalJson(b.slice(0, upTo))) throw refuse("The two providers show different entries of the public register");
 }
 
-/** How long before its authorization expired a payment is searched for. CANON's own terms last 15 minutes at most. */
+/** How long before its authorization expired a payment is searched for. Kyro's own terms last 15 minutes at most. */
 const SEARCH_SECONDS = 86_400n;
 
 export class Refunds {
@@ -160,8 +160,8 @@ export class Refunds {
     readonly witness: Query,
     /** Who may approve what, checked by whoever makes this. Vaults, tokens and the refund wallet come from their list. */
     readonly operators: Pick<Operators, "current" | "refund" | "refunds" | "vaults" | "wallets">,
-    /** Only tests on a local chain change this, because its USDG is a stand-in. */
-    readonly reviewedCode: Hex = REVIEWED_USDG_CODE,
+    /** Only tests on a local chain change this, because its USDG is a stand-in. Null if nobody has reviewed it on this chain. */
+    readonly reviewedCode: Hex | null = reviewedUsdgCode(config.chain.chainId),
     /** The keepers. Without them nothing can be prepared once the operators have named any. */
     readonly record: OnRecord | null = null,
   ) {}
@@ -173,7 +173,7 @@ export class Refunds {
 
   async #payment(id: string): Promise<PaymentRow> {
     const payment = await this.store.findPayment({ id });
-    if (!payment) throw new CanonError("NOT_FOUND", `No payment ${id}`);
+    if (!payment) throw new KyroError("NOT_FOUND", `No payment ${id}`);
     return payment;
   }
 
@@ -200,13 +200,15 @@ export class Refunds {
     const isLocal = /^anvil\//.test(await rpc(client.request({ method: "web3_clientVersion" } as never)).then(String, () => ""));
     if (!PRODUCTION_REFUNDS_ENABLED && (!isLocal || this.config.env.NODE_ENV === "production")) throw refuse("Refunds are disabled outside a local test chain, until a real multisig has passed the check in docs/DEPLOYMENT.md");
     const usdg = this.config.chain.usdg as Address;
-    if ((await usdgCode(client, usdg)) !== (isLocal ? this.reviewedCode : REVIEWED_USDG_CODE)) throw refuse(`The code of USDG changed. Refunds are paused until its rules have been reviewed again`);
+    const reviewed = isLocal ? this.reviewedCode : reviewedUsdgCode(this.config.chain.chainId);
+    if (!reviewed) throw refuse("Nobody has reviewed the code of USDG on this chain, so nothing is refunded there");
+    if ((await usdgCode(client, usdg)) !== reviewed) throw refuse(`The code of USDG changed. Refunds are paused until its rules have been reviewed again`);
     const wallet = this.#wallet;
     this.#assertClaims();
     if (!(await rpc(client.getCode({ address: wallet })))) throw refuse("The refund wallet must be a multisig contract, not an ordinary wallet");
     const read = { address: wallet, abi: multisigAbi } as const;
     const [threshold, owners] = await Promise.all([rpc(client.readContract({ ...read, functionName: "getThreshold" })), rpc(client.readContract({ ...read, functionName: "getOwners" }))]).catch((error) => {
-      throw new CanonError("INVALID_REQUEST", "The refund wallet does not say how many of its owners have to sign", { cause: error });
+      throw new KyroError("INVALID_REQUEST", "The refund wallet does not say how many of its owners have to sign", { cause: error });
     });
     if (threshold < MIN_THRESHOLD || new Set(owners.map((o) => o.toLowerCase())).size < MIN_OWNERS) throw refuse(`The refund wallet needs at least ${MIN_OWNERS} owners, ${MIN_THRESHOLD} of whom sign. It has ${owners.length}, and ${threshold} sign`);
     return wallet;
@@ -250,7 +252,7 @@ export class Refunds {
     // What was registered can be false. What came in is what goes back, and only what came into a vault.
     const moved = match ? { to: getAddress(payTo), value: BigInt(amountUnits as string), logIndex: match.logIndex } : receipt.status === "success" ? authorizedTransfers(receipt.logs, address).find((t) => t.authorizationNonce === nonce && isAddressEqual(t.authorizer, authorizer))?.transfer : undefined;
     if (!moved || moved.value === 0n) throw refuse(`The chain shows something else than the record of this payment: nothing was moved, in ${receipt.transactionHash}`);
-    if (!terms.vaults.some((vault) => isAddressEqual(vault, moved.to))) throw refuse(`This payment went to ${moved.to}, which is not a vault of KYRO. There is nothing to refund, and the record of it is false`);
+    if (!terms.vaults.some((vault) => isAddressEqual(vault, moved.to))) throw refuse(`This payment went to ${moved.to}, which is not a vault of Kyro. There is nothing to refund, and the record of it is false`);
     return { key, payer: authorizer, asset: address, vault: getAddress(moved.to), amountUnits: moved.value.toString(), transactionHash: receipt.transactionHash, logIndex: moved.logIndex };
   }
 
@@ -427,7 +429,7 @@ export class Refunds {
       // It came in, so calling it void is wrong. But a response is only for what was agreed.
       return decision !== "response" || (payTo === vault.toLowerCase() && units === amountUnits) ? null : `The chain shows something else than the record of this payment: ${amountUnits} units to ${vault}`;
     }, (error: unknown) => {
-      if (error instanceof CanonError && error.code === "INVALID_REQUEST") return error.message;
+      if (error instanceof KyroError && error.code === "INVALID_REQUEST") return error.message;
       throw error;
     });
     if (problem === null) return decision === "void" ? wrong("It was called void, and the chain shows that it was made") : { is: "right" };
@@ -452,7 +454,7 @@ export class Refunds {
     const [known] = await this.witness("SELECT terms, valid_before FROM canon_witness.payment($1)", [key]);
     const claim = known && claimOf(key, known.terms as string, Number(known.valid_before));
     if (!claim || claim.chainId !== this.#list.chainId || !this.#list.terms.assets.includes(claim.asset as Address)) throw refuse("The witness's record of this payment cannot be read, or is about another chain or token");
-    const verdict = await judge(chains, claim, { code: this.config.env.NODE_ENV === "production" ? REVIEWED_USDG_CODE : this.reviewedCode, vaults: this.operators.vaults });
+    const verdict = await judge(chains, claim, { code: this.config.env.NODE_ENV === "production" ? reviewedUsdgCode(this.config.chain.chainId) : this.reviewedCode, vaults: this.operators.vaults });
     if (verdict.is === "waiting" || verdict.is === "unclear") throw refuse(`Nothing can be said about this payment yet: ${verdict.why}`);
     if (verdict.is !== "never") throw refuse(`This payment was made, in ${verdict.place.transactionHash}`);
     return { reason: verdict.reason, content: contentHash(canonicalJson({ key, void: verdict.reason, transactionHash: verdict.place.transactionHash ?? null })) };
@@ -476,22 +478,22 @@ export class Refunds {
 }
 
 /**
- * What each owner of the multisig checks before signing, with nothing from CANON but the list of operators whose hash
- * they know: that this returns one finalized payment into a vault of CANON, whole, to whoever made it, and only once.
+ * What each owner of the multisig checks before signing, with nothing from Kyro but the list of operators whose hash
+ * they know: that this returns one finalized payment into a vault of Kyro, whole, to whoever made it, and only once.
  */
-export async function checkBeforeSigning(chain: ChainContext, list: OperatorList, { key, transactionHash, typed, reviewedCode = REVIEWED_USDG_CODE, record = null }: { key: string; transactionHash: Hex; typed: any; reviewedCode?: Hex; record?: OnRecord | null }): Promise<Original> {
+export async function checkBeforeSigning(chain: ChainContext, list: OperatorList, { key, transactionHash, typed, reviewedCode = reviewedUsdgCode(chain.config.chainId), record = null }: { key: string; transactionHash: Hex; typed: any; reviewedCode?: Hex | null; record?: OnRecord | null }): Promise<Original> {
   await chain.assertChain();
   const { client } = chain;
   const parts = /^eip155:(\d+):(0x[0-9a-f]{40}):(0x[0-9a-f]{40}):(0x[0-9a-f]{64})$/.exec(key);
   if (!parts || Number(parts[1]) !== list.chainId || list.chainId !== chain.config.chainId) throw refuse("This payment is not of this chain");
   const [asset, payer, nonce] = [parts[2] as Address, parts[3] as Address, parts[4] as Hex];
   if (!list.terms.assets.includes(asset)) throw refuse("The payment was made in a token that the operators did not approve");
-  if ((await usdgCode(client, asset)) !== reviewedCode) throw refuse("The code of USDG is not the one whose rules were reviewed");
+  if (!reviewedCode || (await usdgCode(client, asset)) !== reviewedCode) throw refuse("The code of USDG is not the one whose rules were reviewed");
   const [final, receipt] = [await rpc(client.getBlock({ blockTag: "finalized" })), await rpc(client.getTransactionReceipt({ hash: transactionHash }))];
   if (receipt.status !== "success" || receipt.blockNumber > final.number) throw refuse("That transaction is not in a finalized block");
   const paid = authorizedTransfers(receipt.logs, getAddress(asset)).find((t) => t.authorizationNonce.toLowerCase() === nonce)?.transfer;
   if (!paid || !isAddressEqual(paid.from, payer)) throw refuse("That transaction does not have this payment");
-  if (!list.terms.vaults.some((vault) => isAddressEqual(vault, paid.to))) throw refuse(`This payment went to ${paid.to}, which is not a vault of KYRO`);
+  if (!list.terms.vaults.some((vault) => isAddressEqual(vault, paid.to))) throw refuse(`This payment went to ${paid.to}, which is not a vault of Kyro`);
   const { terms: { refundWallet: wallet } } = list;
   const { domain, primaryType, types, message: m } = typed ?? {};
   const expected = { from: wallet, to: payer, value: String(paid.value), validAfter: "0", nonce: refundNonce(list.deployment, key) };

@@ -1,4 +1,4 @@
-import { type ChainContext, CanonError, rpc } from "@canon/core";
+import { type ChainContext, KyroError, rpc } from "@kyro/core";
 import type { FastifyBaseLogger } from "fastify";
 import { type Address, type Hex, type PrivateKeyAccount, type TransactionReceipt, type TransactionSerializableEIP1559, keccak256, parseEventLogs, parseTransaction } from "viem";
 import { usdgAbi } from "./contracts.js";
@@ -63,10 +63,10 @@ export class GasSender {
       const count = (blockTag: "latest" | "pending") => rpc(client.getTransactionCount({ address: this.#wallet, blockTag }));
       const [mined, pooled, balance, fees, last] = await Promise.all([count("latest"), count("pending"), rpc(client.getBalance({ address: this.#wallet })), rpc(client.estimateFeesPerGas()), this.store.lastGasNonce(this.#wallet)]);
       const nonce = Math.max(mined, (last ?? -1) + 1);
-      // After its database was restored, CANON may have sent transactions that it no longer knows.
-      if (pooled > nonce) throw new CanonError("UPSTREAM_UNAVAILABLE", "The gas wallet has transactions under way that KYRO does not know. It sends again once they are mined");
+      // After its database was restored, Kyro may have sent transactions that it no longer knows.
+      if (pooled > nonce) throw new KyroError("UPSTREAM_UNAVAILABLE", "The gas wallet has transactions under way that Kyro does not know. It sends again once they are mined");
       const waiting = open.filter((row) => row.status === "pending" && row.attempt === 0).length;
-      if (balance < BigInt(waiting + 1) * call.gas * fees.maxFeePerGas) throw new CanonError("UPSTREAM_UNAVAILABLE", "The gas wallet does not hold enough ETH");
+      if (balance < BigInt(waiting + 1) * call.gas * fees.maxFeePerGas) throw new KyroError("UPSTREAM_UNAVAILABLE", "The gas wallet does not hold enough ETH");
       const row = await this.#sign({ type: "eip1559", chainId: this.chain.config.chainId, nonce, to: call.to, data: call.data, gas: call.gas, ...fees }, { nonce, attempt: 0, authorization: call.authorization, payer: call.payer });
       // Another instance may have taken this nonce meanwhile.
       if (!(await this.store.saveGas(row))) continue;
@@ -74,7 +74,7 @@ export class GasSender {
       this.watch();
       return row.hash as Hex;
     }
-    throw new CanonError("UPSTREAM_UNAVAILABLE", "The gas wallet could not reserve a transaction nonce");
+    throw new KyroError("UPSTREAM_UNAVAILABLE", "The gas wallet could not reserve a transaction nonce");
   }
 
   async #sign(tx: TransactionSerializableEIP1559, about: Pick<GasRow, "nonce" | "attempt" | "authorization" | "payer">) {
@@ -122,7 +122,7 @@ export class GasSender {
           await this.store.markGas(this.#wallet, nonce, "mined", receipt.transactionHash);
           if (!paid(receipt, newest)) this.onWasted(newest.payer);
         } else if (Date.now() - newest.updatedAt > LOST_MS) {
-          this.log.error({ nonce, authorization: newest.authorization }, "the gas wallet's nonce was used by a transaction that KYRO does not know");
+          this.log.error({ nonce, authorization: newest.authorization }, "the gas wallet's nonce was used by a transaction that Kyro does not know");
           await this.store.markGas(this.#wallet, nonce, "lost", null);
         }
         continue;
@@ -169,7 +169,7 @@ export class GasSender {
     for (;;) {
       const row = (await this.store.gasByHash(hash)) as GasRow | null;
       if (row?.minedHash) return rpc(this.chain.client.getTransactionReceipt({ hash: row.minedHash as Hex }));
-      if (row?.status === "lost" || Date.now() > deadline) throw new CanonError("PAYMENT_ERROR", "The settlement has not been mined yet");
+      if (row?.status === "lost" || Date.now() > deadline) throw new KyroError("PAYMENT_ERROR", "The settlement has not been mined yet");
       await sleep(POLL_MS);
     }
   }

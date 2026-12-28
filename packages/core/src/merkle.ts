@@ -9,7 +9,7 @@ export interface ReceiptLeaf {
   paymentTransaction: Hex;
 }
 
-/** Same as CanonRegistry.receiptLeaf. */
+/** Same as KyroRegistry.receiptLeaf. */
 export function receiptLeaf(receipt: ReceiptLeaf): Hex {
   const encoded = encodeAbiParameters(
     [{ type: "bytes32" }, { type: "bytes32" }, { type: "address" }, { type: "uint64" }, { type: "bytes32" }],

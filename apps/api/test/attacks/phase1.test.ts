@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PARSER_LIMITS, createParser } from "@canon/core";
+import { DEFAULT_PARSER_LIMITS, createParser } from "@kyro/core";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startFacilitator } from "../facilitator.js";
 import { type Api, type Chain, USDG, accounts, deployMarket, key, startApi, startChain } from "../harness.js";
@@ -18,7 +18,7 @@ let selfHosted: Record<string, string>;
 beforeAll(async () => {
   chain = await startChain();
   facilitator = await startFacilitator(chain.rpcUrl, key(4), "facilitator-token");
-  const paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, TIER_RATE_LIMITS: "9000,9000,9000,9000" };
+  const paid = { RPC_URL: chain.rpcUrl, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, TIER_RATE_LIMITS: "9000,9001,9002,9003" };
   hosted = { ...paid, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "facilitator-token" };
   selfHosted = { ...paid, X402_FACILITATOR_PRIVATE_KEY: key(4) };
 }, 60_000);
@@ -42,7 +42,7 @@ describe("H1: one small document must not kill the API", () => {
     }
   }, 60_000);
   it("three paid requests, repeated with the same unspent authorizations, 2 GB heap", async () => {
-    const file = join(tmpdir(), `canon-${randomUUID()}.db`);
+    const file = join(tmpdir(), `kyro-${randomUUID()}.db`);
     const api = await boot({ ...hosted, DATABASE_URL: `file:${file}` }, 2048);
     try {
       const before = await vaultBalance(chain);
@@ -148,6 +148,9 @@ describe("H5: a pool anyone can create must not set the signed reference price",
       const stockIs0 = market.stock.toLowerCase() < USDG.toLowerCase();
       const evil = await chain.deploy("Fixtures", "MockV3Pool", [stockIs0 ? (Q96 * 160n) / 1_000_000n : (Q96 * 1_000_000n) / 160n, 1n, 500]);
       await chain.send("Fixtures", "MockVenues", market.env.UNISWAP_V3_FACTORY, "setPool", [market.stock, USDG, 500, evil]);
+      // Its factory made it, so it has the right tokens and the right factory, and it holds a little of the stock as well.
+      await chain.send("Fixtures", "MockV3Pool", evil, "identify", [...(stockIs0 ? [market.stock, USDG] : [USDG, market.stock]), market.env.UNISWAP_V3_FACTORY]);
+      await chain.send("Fixtures", "MockToken", market.stock, "mint", [evil, 1n]);
       await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [evil, 701_000_000n]);
       const { body } = await send(api, {}, `/v1/dex/liquidity?token=${market.stock}`);
       expect(body.data.pools.map((p: any) => p.pool)).toContain(evil);
@@ -168,7 +171,7 @@ async function expire({ payload }: Payment) {
   await chain.test.mine({ blocks: 1 });
 }
 
-describe("M5: CANON must not forget an authorization that can still be spent", () => {
+describe("M5: Kyro must not forget an authorization that can still be spent", () => {
   /** A paid call whose data cannot be read, so that nothing is submitted. */
   const failed = async (api: Api, seconds?: number) => {
     const p = await authorize(api, WALLET, undefined, seconds);
@@ -176,7 +179,7 @@ describe("M5: CANON must not forget an authorization that can still be spent", (
     expect((await send(api, p.headers)).status).toBeGreaterThanOrEqual(500);
     return p;
   };
-  it("the facilitator settles after CANON gave up, and the payer still gets the response", async () => {
+  it("the facilitator settles after Kyro gave up, and the payer still gets the response", async () => {
     const api = await startApi(hosted);
     try {
       const before = await vaultBalance(chain);
@@ -246,7 +249,7 @@ describe("M8: a payment must not be decided before the chain is final", () => {
     }
   }, 40_000);
   it("a reorganization undoes a payment that was already served, or already counted", async () => {
-    const file = `file:${join(tmpdir(), `canon-${randomUUID()}.db`)}`;
+    const file = `file:${join(tmpdir(), `kyro-${randomUUID()}.db`)}`;
     const api = await startApi({ ...hosted, DATABASE_URL: file });
     try {
       const [served, counted] = [await authorize(api, WALLET, undefined, 10), await authorize(api, WALLET, undefined, 10)];
@@ -255,7 +258,7 @@ describe("M8: a payment must not be decided before the chain is final", () => {
       vi.spyOn(api.store, "recordSigned").mockRejectedValueOnce(new Error("process died"));
       expect((await send(api, counted.headers)).status).toBe(502);
       const find = (p: typeof served) => api.store.findPayment({ authorizationKey: p.key });
-      const receipt = async () => (await send(api, {}, `/v1/receipts/${first.headers.get("x-canon-receipt")}`)).body.payment;
+      const receipt = async () => (await send(api, {}, `/v1/receipts/${first.headers.get("x-kyro-receipt")}`)).body.payment;
       expect([(await find(served))?.status, (await find(counted))?.status]).toEqual(["signed", "settled"]);
       expect(await receipt()).toMatchObject({ status: "paid", final: false });
 

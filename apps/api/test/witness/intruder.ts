@@ -1,5 +1,5 @@
 // Somebody with the API's and the checker's keys, and two operators who believe whatever they are told.
-import { type Confirmation, type KeeperAnswer, type Proposal, type ReleasedEnvelope, type Statement, MAX_APPROVAL_SECONDS, approvalTypedData, canonicalJson, contentHash, createChain, journalTypedData, listText, paymentId, proposalHash, randomNonce, readRegister, refundNonce, sealText, tagOf } from "@canon/core";
+import { type Confirmation, type KeeperAnswer, type Proposal, type ReleasedEnvelope, type Statement, MAX_APPROVAL_SECONDS, approvalTypedData, canonicalJson, contentHash, createChain, journalTypedData, listText, paymentId, proposalHash, randomNonce, readRegister, refundNonce, sealText, tagOf } from "@kyro/core";
 import type { Hex } from "viem";
 import { loadConfig } from "../../src/config.js";
 import { recordOf } from "../../src/refunds.js";
@@ -26,7 +26,7 @@ export async function createIntruder(world: World) {
       const text = canonicalJson({ ...was, notes: ["another"] });
       const { seq, head, epoch } = await state();
       const payment = paymentId(p.key);
-      const sealed = await sealText(text, p.headers["x-canon-retrieval-nonce"] as Hex, payment);
+      const sealed = await sealText(text, p.headers["x-kyro-retrieval-nonce"] as Hex, payment);
       const proposal: Proposal = { request: randomNonce() as Hex, epoch, payment, endpoint: "/v1/wallet/state", content: contentHash(text), cipher: contentHash(sealed), seq, head, issuedAt: seconds(), expiresAt: seconds() + 300 };
       const confirmation: Confirmation = { proposal: proposalHash(place, proposal), payment, content: proposal.content, transaction: was.attestation.paymentTransactionHash as Hex, epoch, expiresAt: proposal.expiresAt };
       const answer = await first.respond({

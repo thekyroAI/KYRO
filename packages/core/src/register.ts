@@ -11,7 +11,7 @@ import { checkAttestation } from "./verify.js";
 /**
  * What makes a response to a paid call count. The API proposes it and the checker confirms it. Two keepers, who each look
  * at the payment themselves, record one outcome for each payment, and that goes into a public register. Whoever paid
- * checks all of this, and the payment, without asking CANON.
+ * checks all of this, and the payment, without asking Kyro.
  */
 
 // ---------------------------------------------------------------------------------------------- what is signed
@@ -49,7 +49,7 @@ export interface JournalPlace {
 }
 /** Bound to one chain, one deployment and one kind of message, so that no signature can be used as another. */
 export const journalTypedData = <K extends JournalKind>(kind: K, { deployment, chainId }: JournalPlace, message: Values<K>) => ({
-  domain: { name: "CANON journal", version: "1", chainId, salt: keccak256(stringToHex(deployment)) }, types: { [kind]: JOURNAL_TYPES[kind] }, primaryType: kind as string,
+  domain: { name: "KYRO journal", version: "1", chainId, salt: keccak256(stringToHex(deployment)) }, types: { [kind]: JOURNAL_TYPES[kind] }, primaryType: kind as string,
   message: Object.fromEntries(JOURNAL_TYPES[kind].map(({ name, type }) => { const value = (message as Record<string, unknown>)[name]; return [name, type === "uint64" ? BigInt(value as number) : value]; })),
 });
 const SHAPE = { bytes32: (v: unknown) => typeof v === "string" && /^0x[0-9a-f]{64}$/.test(v), uint64: (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0, string: (v: unknown) => typeof v === "string" && v.length <= 500 };
@@ -62,7 +62,7 @@ export async function journalSigner<K extends JournalKind>(kind: K, place: Journ
   return isMessage(kind, message) ? signerOf(journalTypedData(kind, place, message), signature) : null;
 }
 
-/** One id for each payment, wherever CANON's own databases are not. */
+/** One id for each payment, wherever Kyro's own databases are not. */
 export const paymentId = (key: string): Hex => keccak256(stringToHex(key));
 export const keyOf = ({ chainId, asset, payer, nonce }: { chainId: number; asset: string; payer: string; nonce: string }) => `eip155:${chainId}:${asset}:${payer}:${nonce}`.toLowerCase();
 export function partsOf(key: string): { chainId: number; asset: Address; payer: Address; nonce: Hex } | null {
@@ -142,7 +142,7 @@ const usdg = parseAbi(["event AuthorizationUsed(address indexed authorizer, byte
 const LOG_WINDOW = 9_000n;
 
 /**
- * Looks at the chain for one exact transfer: with this authorization, by this payer, to a vault of CANON's, and for a
+ * Looks at the chain for one exact transfer: with this authorization, by this payer, to a vault of Kyro's, and for a
  * price of this endpoint that two operators had approved at that time. `hint` is where to look first and proves nothing.
  */
 export async function findPayment(client: Reader, key: string, rules: readonly Rule[], { endpoint, hint, confirmations = 1, windows = 0, final = false }: { endpoint?: string; hint?: Hex; confirmations?: number; windows?: number; final?: boolean } = {}): Promise<PaymentFinding> {
@@ -159,7 +159,7 @@ export async function findPayment(client: Reader, key: string, rules: readonly R
     if (!mine.length) return null;
     const transfer = mine[0]?.transfer;
     if (mine.length !== 1 || !transfer || !isAddressEqual(transfer.from, parts.payer)) return never("its authorization moved nothing, or not by itself");
-    if (!vaultsOf(rules).some((vault) => isAddressEqual(vault, transfer.to))) return never(`it went to ${transfer.to}, which is not a vault of KYRO's`);
+    if (!vaultsOf(rules).some((vault) => isAddressEqual(vault, transfer.to))) return never(`it went to ${transfer.to}, which is not a vault of Kyro's`);
     const time = Number((await client.getBlock({ blockNumber: receipt.blockNumber })).timestamp);
     if (endpoint !== undefined && !inForce(rules, time).some((list) => allowedPrices(list, endpoint).includes(transfer.value))) return never(`${transfer.value} units are not a price of ${endpoint} that the operators approved`);
     if (final ? receipt.blockNumber > head : head - receipt.blockNumber + 1n < BigInt(confirmations)) return waits(final ? "no finalized block has it yet" : "it has too few confirmations");
@@ -184,7 +184,7 @@ const fromText = (text: string) => Uint8Array.from(atob(text), (c) => c.charCode
 /** The payer's secret is what the nonce of the payment was made from. So the payer alone has it, and nobody can pretend to. */
 async function textKey(secret: Hex, payment: Hex): Promise<Awaited<ReturnType<typeof crypto.subtle.importKey>>> {
   const material = await crypto.subtle.importKey("raw", toBytes(secret) as Uint8Array<ArrayBuffer>, "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: toBytes(payment) as Uint8Array<ArrayBuffer>, info: new TextEncoder().encode("CANON response") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: toBytes(payment) as Uint8Array<ArrayBuffer>, info: new TextEncoder().encode("KYRO response") }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 export async function sealText(text: string, secret: Hex, payment: Hex): Promise<string> {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -218,7 +218,7 @@ export async function provesUnreadable({ key, binding, secret }: Unreadable, con
 // ------------------------------------------------------------------------------------------------- the register
 
 /**
- * Numbers every entry, for good, and takes the same root only once. CANON's `CanonRegistry` is this, unchanged. What each
+ * Numbers every entry, for good, and takes the same root only once. Kyro's `KyroRegistry` is this, unchanged. What each
  * entry is about follows the call, where the contract does not look.
  */
 export const registerAbi = parseAbi([
@@ -254,7 +254,7 @@ export function readRegisterCall(input: Hex, root: Hex, count: number): { kind: 
     const kind = code === 1 ? "response" : code === 2 ? "refund" : null;
     if (!kind) return null;
     const again = registerCall(kind, outcomes, 0);
-    // The whole input has to be what CANON's publisher would send, except for the time.
+    // The whole input has to be what Kyro's publisher would send, except for the time.
     return again.root === root && outcomes.length === count && slice(again.data, 0, 68) === slice(input, 0, 68) && slice(again.data, CALL_BYTES) === slice(input, CALL_BYTES) ? { kind, outcomes: outcomes.map(({ tag, body }) => ({ tag, body })) } : null;
   } catch {
     return null;
@@ -313,7 +313,7 @@ async function readRegisterOnce(client: Reader, rules: readonly Rule[], { after 
 
 /** What the witness decided before there was a journal, and every response that was signed before. Two operators approve its hash. */
 export interface Archive {
-  format: "CANON archive/1";
+  format: "KYRO archive/1";
   deployment: string;
   chainId: number;
   /** SHA-256 of each signature, in order. */
@@ -328,7 +328,7 @@ const inOrder = (values: string[]) => values.every((value, i) => i === 0 || (val
 export function parseArchive(text: string): Archive {
   const archive = JSON.parse(text) as Archive;
   const { format, deployment, chainId, responses, signers, decisions, ...more } = archive;
-  if (format !== "CANON archive/1" || typeof deployment !== "string" || !Number.isSafeInteger(chainId) || Object.keys(more).length || !Array.isArray(responses) || !Array.isArray(signers) || !Array.isArray(decisions)) throw new Error("this is not an archive");
+  if (format !== "KYRO archive/1" || typeof deployment !== "string" || !Number.isSafeInteger(chainId) || Object.keys(more).length || !Array.isArray(responses) || !Array.isArray(signers) || !Array.isArray(decisions)) throw new Error("this is not an archive");
   if (!responses.every((r) => word.test(r)) || !signers.every((s) => /^0x[0-9a-f]{40}$/.test(s)) || !decisions.every((d) => Array.isArray(d) && d.length === 2 && partsOf(d[0])?.chainId === chainId && ["response", "refund", "void"].includes(d[1]))) throw new Error("this archive cannot be read");
   if (!inOrder(responses) || !inOrder(signers) || !inOrder(decisions.map(([key]) => key))) throw new Error("this archive is not in order, or says something twice");
   if (canonicalJson(archive) !== text) throw new Error("this archive is not in the form that its hash is made of");

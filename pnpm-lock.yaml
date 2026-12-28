@@ -20,7 +20,7 @@ importers:
 
   apps/api:
     dependencies:
-      '@canon/core':
+      '@kyro/core':
         specifier: workspace:*
         version: link:../../packages/core
       '@fastify/cors':
@@ -53,6 +53,9 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      pg-connection-string:
+        specifier: ^2.14.1
+        version: 2.14.1
       viem:
         specifier: ^2.58.15
         version: 2.58.15(typescript@7.1.2)(zod@4.6.7)
@@ -78,10 +81,10 @@ importers:
 
   apps/checker:
     dependencies:
-      '@canon/api':
+      '@kyro/api':
         specifier: workspace:*
         version: link:../api
-      '@canon/core':
+      '@kyro/core':
         specifier: workspace:*
         version: link:../../packages/core
       pg:
@@ -103,10 +106,10 @@ importers:
 
   apps/keeper:
     dependencies:
-      '@canon/api':
+      '@kyro/api':
         specifier: workspace:*
         version: link:../api
-      '@canon/core':
+      '@kyro/core':
         specifier: workspace:*
         version: link:../../packages/core
       pg:
@@ -128,7 +131,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@canon/core':
+      '@kyro/core':
         specifier: workspace:*
         version: link:../../packages/core
       '@x402/core':
@@ -192,7 +195,7 @@ importers:
 
   packages/demo-agents:
     dependencies:
-      '@canon/core':
+      '@kyro/core':
         specifier: workspace:*
         version: link:../core
       '@modelcontextprotocol/sdk':

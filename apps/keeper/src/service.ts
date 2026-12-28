@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { localSigner, remoteSigner } from "@canon/api/witness";
-import { createChain, keeperClient } from "@canon/core";
+import { localSigner, remoteSigner } from "@kyro/api/witness";
+import { createChain, keeperClient } from "@kyro/core";
 import { readFileSync } from "node:fs";
 import { createWalletClient, defineChain, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";

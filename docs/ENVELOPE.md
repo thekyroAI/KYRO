@@ -1,6 +1,6 @@
 # Canonical envelope
 
-Every data response is a `canon/3` envelope. This page gives its shape, how to verify it, and what the signature does and does not prove. The schema is `envelopeSchema` in `packages/core/src/envelope.ts`, and `/openapi.json` publishes it with the shape of `data` for each endpoint.
+Every data response is a `kyro.v1` envelope. This page gives its shape, how to verify it, and what the signature does and does not prove. The schema is `envelopeSchema` in `packages/core/src/envelope.ts`, and `/openapi.json` publishes it with the shape of `data` for each endpoint.
 
 ## Fields
 
@@ -8,7 +8,7 @@ All fields are required, and no others are allowed. A response to a paid call ha
 
 | Field | Meaning |
 | --- | --- |
-| `schemaVersion` | `"canon/3"` |
+| `schemaVersion` | `"kyro.v1"` |
 | `endpoint` | The operation, as its REST path, for example `/v1/quote`. MCP tools use the same value |
 | `sourceType` | `web`, `onchain` or `inline` if every entry of `sources` has that type, else `mixed` |
 | `request` | The inputs that were used, with defaults filled in. An inline document is replaced by its hash |
@@ -21,9 +21,9 @@ All fields are required, and no others are allowed. A response to a paid call ha
 | `sources[]` | Meaning |
 | --- | --- |
 | `name`, `locator` | What was read, and where. Credentials are removed |
-| `type` | `web` (fetched over HTTPS), `onchain` (read at one block), `inline` (supplied by the caller, so KYRO did not retrieve it) |
+| `type` | `web` (fetched over HTTPS), `onchain` (read at one block), `inline` (supplied by the caller, so Kyro did not retrieve it) |
 | `role` | `data`, or `lookup` for a source used only to find the data, such as the SEC ticker directory |
-| `fetchedAt`, `latencyMs` | When KYRO had it, and how long that took |
+| `fetchedAt`, `latencyMs` | When Kyro had it, and how long that took |
 | `observedAt` | When the source says it was true. Null if it does not say |
 | `maxAgeSeconds` | How old this source may be before it is stale |
 | `blockNumber`, `contentHash` | The block, or the keccak256 of the document |
@@ -34,7 +34,7 @@ A source that failed or was skipped is not listed. It appears as a warning.
 | --- | --- |
 | `chainId`, `signer` | Compare `signer` with one you already trust |
 | `payloadHash` | keccak256 of the RFC 8785 form of everything outside `attestation` |
-| `nonce` | Random, or your own `X-Canon-Nonce` |
+| `nonce` | Random, or your own `X-Kyro-Nonce` |
 | `paymentTransactionHash` | The confirmed USDG payment. Null if none was taken |
 | `paymentAuthorizationNonce` | The payer's EIP-3009 nonce, which picks out one payment in a transaction that holds several. Null if none was taken |
 | `issuedAt`, `expiresAt` | Whole seconds, such as `2026-01-02T03:04:05Z`, because whole seconds are what is signed |
@@ -59,16 +59,16 @@ What to check depends on **what you did**, never on what the response says about
 
 ### A free response
 
-1. Take `attestation` out (and `release`, if there is one) and hash the RFC 8785 form of the rest with keccak256. It must equal `payloadHash`.
-2. Recover the signer of this EIP-712 message in the domain `{name: "CANON", version: "3", chainId}`. Times are Unix seconds, and null is 32 zero bytes:
-   `CanonAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)`
+1. Take exactly `attestation` and `release` out (a free response has no `release`) and hash the RFC 8785 form of the rest with keccak256. It must equal `payloadHash`.
+2. Recover the signer of this EIP-712 message in the domain `{name: "Kyro", version: "1", chainId}`. Times are Unix seconds, and null is 32 zero bytes:
+   `KyroAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)`
 3. Compare it with the signer of free responses from your own configuration. Never the envelope's own.
 4. Refuse an envelope with one payment field null and the other set, an all-zero hash, or a time finer than a second. Each would share a signature with a different envelope.
 5. Check that `endpoint` and `request` are what you asked for, that it has not expired, and that you have not seen its `nonce`.
 
-`verifyCanonicalEnvelope` in `@canon/core/verify` does steps 1 to 4, and `ReplayGuard` tracks nonces. It never calls an envelope that names a payment valid. `checkAttestation` looks only at the signature of either kind.
+`verifyCanonicalEnvelope` in `@kyro/core/verify` does steps 1 to 4, and `ReplayGuard` tracks nonces. It never calls an envelope that names a payment valid. `checkAttestation` looks only at the signature of either kind.
 
-`CanonRegistry.verifyAttestation` knows only the signing domain of `canon/2`, so **it cannot check a `canon/3` attestation**. `verifyReceipt` and the checkpoints work as before.
+The registry's `verifyAttestation` checks this one signature against its list of signers, for a `kyro.v1` attestation. An earlier registry knows only the old names, so a new one has to be deployed. It says nothing about a payment, a release or an expiry.
 
 ### A paid response
 
@@ -82,9 +82,9 @@ It counts only if four parties signed the same thing, and the chain shows the pa
 | `register` | The entry in the public register that has this outcome |
 
 ```ts
-import { followLists, keeperClient, verifyPaidResponse } from "@canon/core/register";
+import { followLists, keeperClient, verifyPaidResponse } from "@kyro/core/register";
 
-// OPERATOR_LIST is {version, hash}, from KYRO's documentation. The lists can come from anyone.
+// OPERATOR_LIST is {version, hash}, from Kyro's documentation. The lists can come from anyone.
 const rules = await followLists(OPERATOR_LIST, (await (await fetch(`${API}/v1/operators`)).json()).lists);
 const check = await verifyPaidResponse(response, { rules, client: myOwnRpcClient, payer: myWallet, endpoint: "/v1/quote" });
 if (check.status !== "valid") throw new Error(check.reason);
@@ -107,22 +107,22 @@ If you lost the response, repeat the request. If the API is gone, `recoverRespon
 | The holder of the signer key signed exactly this content, for this endpoint, payment and time window | The signature. Somebody who stole the key can do that too |
 | Nothing was changed, added or removed since | The signature and hash |
 | `sourceType`, freshness and validation status follow from the listed sources | Recomputed by the verifier |
-| The named transaction paid KYRO, how much, and from whom | **Not proven by the signature.** `verifyPaidResponse` checks it with your own RPC |
+| The named transaction paid Kyro, how much, and from whom | **Not proven by the signature.** `verifyPaidResponse` checks it with your own RPC |
 | This is the one outcome of the payment, and no refund came first | `release`, with the public register |
-| The response is in a committed checkpoint | Not in the envelope. Check the receipt with `CanonRegistry.verifyReceipt` |
+| The response is in a committed checkpoint | Not in the envelope. Check the receipt with `KyroRegistry.verifyReceipt` |
 
 A reorganization can move a payment to another transaction after signing. The one that the envelope names is then not on the chain, and `verifyEnvelopePayment` says so. `paymentAuthorizationNonce` still identifies the payment on the chain.
 
-Once the payment is final, KYRO signs a **correction**: the same attestation, with only `paymentTransactionHash` and `signature` changed. It is in the receipt as `payment.correction`, and the checkpoint holds the corrected leaf. Keep the original envelope and check the two together, without asking KYRO:
+Once the payment is final, Kyro signs a **correction**: the same attestation, with only `paymentTransactionHash` and `signature` changed. It is in the receipt as `payment.correction`, and the checkpoint holds the corrected leaf. Keep the original envelope and check the two together, without asking Kyro:
 
 ```ts
-import { verifyCorrection } from "@canon/core/verify";
+import { verifyCorrection } from "@kyro/core/verify";
 const check = await verifyCorrection(envelope, correction, TRUSTED_SIGNER);
 ```
 
 `verifyPaidResponse` finds a payment that moved by its nonce, and does not need the correction. `verifyCorrection` accepts one only if the envelope is genuine, the same signer signed both, and nothing else differs. That the new transaction paid is still for the chain to show. The nonce is the same in both, so a `ReplayGuard` sees one response and not two.
 
-These remain KYRO's assertions, which you either trust or check at the source:
+These remain Kyro's assertions, which you either trust or check at the source:
 
 - that the sources returned this data, at these times and with these latencies;
 - that a source's own `observedAt` is right;
@@ -135,20 +135,21 @@ A free response says so with null payment fields, and that too is signed. If you
 
 ## Compatibility
 
-- **`canon/3` replaces `canon/2`.** The fields are the same. `schemaVersion`, the version of the signing domain and the keys are different, so neither can pass for the other. A client for `canon/3` refuses `canon/2`, and one for `canon/2` cannot read `canon/3`.
-- **A `canon/2` response is a record, and no proof of payment.** All it had was one signature, so whoever steals the old key could make more of them, with any date. `verifyArchived` in `@canon/core/legacy` says `genuine record` only for responses on the list that two operators approved at [the changeover](DEPLOYMENT.md#the-changeover), and never that anyone paid. No old response was changed or signed again.
-- **Clients from before the changeover sign no new payment.** The terms now say `CANON payment/2`, which they do not know, so they stop before signing. **But an old client that only verifies still believes an old key**, also after it was revoked, because it never asks. Only an update helps.
+- **`kyro.v1` replaces `canon/3` and `canon/2`.** `schemaVersion` and the names in the signing domain are different, so none can pass for another. A client for `kyro.v1` refuses the old ones, and an old client cannot read `kyro.v1`. See [the migration](MIGRATION.md).
+- **A `canon/3` response is a record as well.** Its release was signed under names that nothing accepts any more, so only its one signature can be checked.
+- **A `canon/2` response is a record, and no proof of payment.** All it had was one signature, so whoever steals the old key could make more of them, with any date. `verifyArchived` in `@kyro/core/legacy` says `genuine record` only for responses on the list that two operators approved at [the changeover](DEPLOYMENT.md#the-changeover), and never that anyone paid. No old response was changed or signed again.
+- **Clients from before the changeover sign no new payment.** The terms now say `KYRO payment/2`, which they do not know, so they stop before signing. **But an old client that only verifies still believes an old key**, also after it was revoked, because it never asks. Only an update helps.
 - **Do not rename or reshape a received envelope before verifying it.** Keep the original as the proof.
-- **Changing any field** needs a new `schemaVersion`. **Changing `CanonAttestation` or a checkpoint leaf** also needs a new `CanonRegistry`.
+- **Changing any field** needs a new `schemaVersion`. **Changing `KyroAttestation` or a checkpoint leaf** also needs a new `KyroRegistry`.
 - The checkpoint leaf of a receipt is `(payloadHash, nonce, signer, issuedAt, paymentTransaction)`, as before. `payloadHash` no longer covers the nonce, so two responses can share it. Identify a response by its signature, or by signer and nonce.
 
 ## Test vector
 
-Signed with the public test key `0x1111…11` (32 bytes of `0x11`), with made-up payment hashes and data. `packages/core/test/envelope.test.ts` checks it, and `packages/contracts/test/CanonRegistry.t.sol` checks the same digest and signature in Solidity, along with those of its free twin.
+Signed with the public test key `0x1111…11` (32 bytes of `0x11`), with made-up payment hashes and data. `packages/core/test/envelope.test.ts` checks it, and `packages/contracts/test/KyroRegistry.t.sol` checks the same digest and signature in Solidity, along with those of its free twin.
 
 ```json
 {
-  "schemaVersion": "canon/3",
+  "schemaVersion": "kyro.v1",
   "endpoint": "/v1/quote",
   "sourceType": "onchain",
   "request": {
@@ -199,13 +200,13 @@ Signed with the public test key `0x1111…11` (32 bytes of `0x11`), with made-up
   "attestation": {
     "chainId": 4663,
     "signer": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
-    "payloadHash": "0x4e401685c29f8d363d00130a6f3a9e05798c03ed5eadddba5d78641813b8be6a",
+    "payloadHash": "0xc5a8ac1ed1f170a867186ad4e24336c62942b41c209f1ef1520d607ab740f296",
     "nonce": "0xabababababababababababababababababababababababababababababababab",
     "paymentTransactionHash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
     "paymentAuthorizationNonce": "0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
     "issuedAt": "2026-01-02T03:04:05Z",
     "expiresAt": "2026-01-02T03:09:05Z",
-    "signature": "0xd69c562a61ffc5dfe14f8496f42b65c8237ed6939c25563059cdb90fac462c9f134a68ad96beeb0997998230cd63c6f0f69837ca51a20c6e649263cf11b916311b"
+    "signature": "0xf4ab8911629b66911a03af45e05e76f0e1824dd9047b129ae46165879700273548362815c194ea2e55835c239bd156756f83cdfcfd1a0121972d687c996f31511b"
   }
 }
 ```

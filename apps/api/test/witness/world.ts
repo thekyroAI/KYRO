@@ -1,13 +1,13 @@
 // Everything that a payment passes through, each on its own server: the API, its database, the witness and the chain.
 import type { AddressInfo } from "node:net";
-import { createChain, usdgCode } from "@canon/core";
+import { createChain, usdgCode } from "@kyro/core";
 import { type Api, LOCAL_CHAIN_ID, accounts, key, startApi, startChain } from "../harness.js";
 import { Checker, type Options } from "../../../checker/src/checker.js";
 import { createCheckerServer } from "../../../checker/src/server.js";
 import { loadConfig } from "../../src/config.js";
 import { PRICE, type Payment, authorize, send, vaultBalance } from "../attacks/client.js";
 import { USDG } from "../harness.js";
-import type { OperatorList } from "@canon/core";
+import type { OperatorList } from "@kyro/core";
 import { type Witness, localSigner } from "../../src/witness.js";
 import { Server, installWitness } from "./cluster.js";
 import { spawnCli } from "./cli.js";
@@ -96,7 +96,7 @@ export async function createWorld({ standby = false, keepers: withKeepers = fals
   let checking: Awaited<ReturnType<typeof startChecker>> | null = await startChecker();
   const env: Record<string, string> = {
     CHECKER_URL: checking.url, CHECKER_TOKEN: TOKEN,
-    RPC_URL: chain.rpcUrl, CHAIN_ID: String(LOCAL_CHAIN_ID), X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_PRIVATE_KEY: key(4), TIER_RATE_LIMITS: "9000,9000,9000,9000",
+    RPC_URL: chain.rpcUrl, CHAIN_ID: String(LOCAL_CHAIN_ID), X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_PRIVATE_KEY: key(4), TIER_RATE_LIMITS: "9000,9001,9002,9003",
     ...(keepers && { KEEPER_URLS: keepers.urls.join(), FREE_SIGNER_PRIVATE_KEY: FREE_KEY }),
     DATABASE_URL: primary.url(), WITNESS_DATABASE_URL: `postgres://api@127.0.0.1:${proxy.port}/postgres`, OPERATOR_LIST: operators.pinText(list), HISTORY_PRIVATE_KEY: operators.HISTORY_KEY,
   };

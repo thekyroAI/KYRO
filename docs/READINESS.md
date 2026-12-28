@@ -68,7 +68,7 @@ What the payment tests cover:
 - Upgrades of the witness and their undoing, with every kind of record: a failure at each statement, a lost connection at each message, a server that dies at the commit, damaged records, other versions of the API, and a standby
 - The keepers: every field of every signed message changed, another chain, deployment and purpose, stolen keys and lying providers in all 256 combinations, one login that tries to change the journal, and 1,000 payments with a response and a refund at the same moment
 - Rollbacks of the primary database, the witness and each keeper in all 15 combinations, a stop before and after each step, and the way back from each
-- A payer who gets the text with the API, the checker and both of KYRO's databases off
+- A payer who gets the text with the API, the checker and both of Kyro's databases off
 - The changeover, with real responses of the old kind: old records stay the same byte for byte, an old key sells nothing, and old clients sign no new terms. Checked in the API, on the web page and by an agent in a program of its own
 - One payment at two deployments
 - A refund whose payment already had a response in the public register: nobody is given anything to sign for it, even after two operators agreed about that entry
@@ -84,7 +84,7 @@ What the payment tests cover:
 - **Two real RPC providers.** Late registration was tested with one local chain behind two addresses, which could each fail or lie, and once with a real payment on mainnet, read twice from the public provider.
 - **The witness at a real provider.** Its tests use Postgres 16 servers on one machine. No managed service, no real network distance and no load has been tested.
 - **The payment checker on a server of its own.** In the tests it ran on the same machine as the API, with two addresses of one local chain.
-- **Protection against a rollback of everything (M11).** The keepers and the public register ran on one machine, with a local chain. KYRO could turn that back. No register is on mainnet, no outside organisation runs a keeper, and no recovery has been rehearsed.
+- **Protection against a rollback of everything (M11).** The keepers and the public register ran on one machine, with a local chain. Kyro could turn that back. No register is on mainnet, no outside organisation runs a keeper, and no recovery has been rehearsed.
 - **What the public register costs, and how long it takes, under load.** One response took about 123,000 gas on a local chain, and about 2,700 each in a group of 200.
 - **A payout for a response that cannot be read.** The keepers put it on record, and the witness cannot approve it yet. That needs a change to the witness, which was outside what was approved for the keepers.
 - **The keepers and the public register against mainnet.** The checks against mainnet passed again on 2026-12-26 with their code in place, but do not use them. They have only run on local chains, on one machine at a time.
@@ -108,7 +108,7 @@ What the payment tests cover:
 | A service that holds the key for the API's history, and signs with it | `HISTORY_SIGNER_URL`, `terms.historyKey` | Production refuses to start with payments on |
 | The payment checker on another server than the API, with a login, two RPC providers and a key of its own | `CHECKER_URL`, `CHECKER_TOKEN`, `WITNESS_CHECKER_URL`, `CHECKER_RPC_URL`, `CHECKER_RPC_URL_SECOND`, `CHECKER_SIGNER_URL`, `terms.checker` | Production refuses to start with payments on, and nobody is charged while it is gone |
 | Two keepers at two other administrators, each with a database, a key service and an RPC provider of its own | `KEEPER_URLS`, `terms.register.keepers` | Production refuses to start with payments on, and nobody is charged while one is gone |
-| A public register: a second `CanonRegistry` on mainnet, with a publisher's wallet that holds a little ETH | `terms.register`, `PUBLISHER_PRIVATE_KEY` | The same. Its deployment needs a decision of its own |
+| A public register: a second `KyroRegistry` on mainnet, with a publisher's wallet that holds a little ETH | `terms.register`, `PUBLISHER_PRIVATE_KEY` | The same. Its deployment needs a decision of its own |
 | A key for responses that nobody paid for | `FREE_SIGNER_PRIVATE_KEY` | Production refuses to start with payments on |
 | Proof that the two RPC providers are independent | `rpc` on the list of operators | No new charges in production |
 | Refund wallet: a multisig with at least 3 owners, 2 of whom sign | `terms.refundWallet` on the list of operators | No refunds |
@@ -130,7 +130,7 @@ What the payment tests cover:
 
 ## Known limits
 
-- **Trust.** A signature proves what KYRO reported, not that the source was right.
+- **Trust.** A signature proves what Kyro reported, not that the source was right.
 - **Stock Token prices are per token, not per share.** They include reinvested dividends. `basis` and `uiMultiplier` say so in each response.
 - **Quotes are marked stale after 24 hours.** Stock feeds follow market hours, so weekend and holiday quotes will be stale. The sequencer uptime feed is not checked.
 - **EIP-7702 wallets.** Payments are refused if the payer's wallet has delegated code that does not accept the signature.
@@ -139,13 +139,13 @@ What the payment tests cover:
 - **Aero and Ramses stable-curve pools** are not read. Ramses v3 spacings enabled after 2026-12-24 need a code change.
 - **A leaked oracle key** can also commit false checkpoints until the owner revokes it.
 - **No unstaking delay** means one stake can be moved between wallets, giving each a tier for up to 10 seconds.
-- **Refunds are switched off in production.** KYRO decides when one is due and proves whether it was paid, but never sends one. See [Refunds](DEPLOYMENT.md#refunds).
-- **A reorganization deeper than `X402_CONFIRMATIONS`** could remove a payment after its response was signed. The signed transaction hash would then not be on the chain. KYRO notices once later blocks are finalized. It marks the receipt `reversed` and leaves it out of checkpoints, or signs a correction if the payment landed in another transaction.
+- **Refunds are switched off in production.** Kyro decides when one is due and proves whether it was paid, but never sends one. See [Refunds](DEPLOYMENT.md#refunds).
+- **A reorganization deeper than `X402_CONFIRMATIONS`** could remove a payment after its response was signed. The signed transaction hash would then not be on the chain. Kyro notices once later blocks are finalized. It marks the receipt `reversed` and leaves it out of checkpoints, or signs a correction if the payment landed in another transaction.
 - **An expired or cancelled payment** is confirmed as such only by a finalized block, about 18 minutes later when measured.
 - **A response can be collected only until it expires**, 5 minutes after signing by default. After that it is gone, though it was paid for. Raise `ENVELOPE_TTL_SECONDS` to allow longer.
-- **Ordinary x402 clients** are refused when they pay, before the payment is submitted. Payments must be made with `createCanonPayment`. Clients that sign a new payment on every retry can pay twice.
+- **Ordinary x402 clients** are refused when they pay, before the payment is submitted. Payments must be made with `createKyroPayment`. Clients that sign a new payment on every retry can pay twice.
 - **One instance takes paid calls**, and after it restarts, payments that were charged and undecided wait for two operators.
-- **Operators lapse after 90 days** at most, and so does the record about the RPC providers. In production KYRO takes no payments after that until two operators have renewed it.
+- **Operators lapse after 90 days** at most, and so does the record about the RPC providers. In production Kyro takes no payments after that until two operators have renewed it.
 - **The payment clock.** Authorizations valid for more than 15 minutes are refused, so a payer's clock must be roughly right.
 - **A thief of the publisher's key can block one refund for good.** If they publish a false response to a payment before its refund is public, that refund is never signed for, even after the operators have let the keepers go on. This is on purpose, so that no payment ends with both. There is no other way yet to pay that payer back.
 - **Paid responses are stored unencrypted** while they are kept. See [Retention and backups](DEPLOYMENT.md#retention-and-backups).
@@ -157,11 +157,11 @@ Tests on one machine cannot settle any of these, and each one blocks a launch.
 
 | Risk | What is missing |
 | --- | --- |
-| Everything goes back in time at once (M11) | A public register on a chain that KYRO cannot turn back, keepers at other organisations, and a rehearsed recovery |
+| Everything goes back in time at once (M11) | A public register on a chain that Kyro cannot turn back, keepers at other organisations, and a rehearsed recovery |
 | Two operators may be one person (M-3) | An enrolment officer who checks people in person, and keys on devices of their own |
 | The RPC providers may be one | Proof that they are independent. Software cannot give it |
 | Refunds | A real multisig that passed the check in [Refunds](DEPLOYMENT.md#refunds). Until then refunds stay disabled in production |
-| The keepers may be one | Two administrators who are not KYRO's |
+| The keepers may be one | Two administrators who are not Kyro's |
 
 ## Scope of the keepers' step
 

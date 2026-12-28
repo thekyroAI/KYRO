@@ -5,11 +5,11 @@ import {Ownable, Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 
-/// @title CanonRegistry
-/// @notice Records which keys may sign CANON envelopes and anchors Merkle roots of issued receipts.
+/// @title KyroRegistry
+/// @notice Records which keys may sign Kyro envelopes and anchors Merkle roots of issued receipts.
 /// @dev An envelope signature proves who produced a payload. A checkpoint proof separately proves that
 ///      the receipt was committed onchain, at or before the checkpoint's block time.
-contract CanonRegistry is Ownable2Step {
+contract KyroRegistry is Ownable2Step {
     struct Checkpoint {
         bytes32 root;
         uint64 leafCount;
@@ -19,7 +19,7 @@ contract CanonRegistry is Ownable2Step {
         address committer;
     }
 
-    /// @dev The fields of a CANON receipt that its Merkle leaf commits to.
+    /// @dev The fields of a Kyro receipt that its Merkle leaf commits to.
     struct Receipt {
         bytes32 payloadHash;
         bytes32 nonce;
@@ -29,7 +29,7 @@ contract CanonRegistry is Ownable2Step {
     }
 
     /// @dev The EIP-712 type signed offchain by the oracle. A free response has zero in both payment fields.
-    struct CanonAttestation {
+    struct KyroAttestation {
         bytes32 payloadHash;
         string endpoint;
         bytes32 nonce;
@@ -40,7 +40,7 @@ contract CanonRegistry is Ownable2Step {
     }
 
     bytes32 public constant ATTESTATION_TYPEHASH = keccak256(
-        "CanonAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)"
+        "KyroAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt)"
     );
 
     mapping(address signer => bool) public isSigner;
@@ -126,7 +126,7 @@ contract CanonRegistry is Ownable2Step {
     }
 
     /// @notice The EIP-712 digest that an oracle signs for `attestation`.
-    function attestationDigest(CanonAttestation calldata attestation) public view returns (bytes32) {
+    function attestationDigest(KyroAttestation calldata attestation) public view returns (bytes32) {
         return _digest(
             keccak256(
                 abi.encode(
@@ -146,7 +146,7 @@ contract CanonRegistry is Ownable2Step {
     /// @notice True when `signature` over `attestation` comes from a currently authorized signer and is unexpired.
     /// @dev Follows the offchain rules: the two payment fields are both set or both zero, and it expires after it is
     ///      issued. It cannot check the payload behind `payloadHash`, nor that the payment took place.
-    function verifyAttestation(CanonAttestation calldata attestation, bytes calldata signature)
+    function verifyAttestation(KyroAttestation calldata attestation, bytes calldata signature)
         external
         view
         returns (bool)
@@ -163,8 +163,8 @@ contract CanonRegistry is Ownable2Step {
         bytes32 separator = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId)"),
-                keccak256("CANON"),
-                keccak256("2"),
+                keccak256("Kyro"),
+                keccak256("1"),
                 block.chainid
             )
         );

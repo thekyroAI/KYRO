@@ -6,6 +6,8 @@ import { type SQL, and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNul
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type { Pool, PoolClient } from "pg";
 import * as pgSchema from "./schema.pg.js";
+import { connectionTo } from "./tls.js";
+import { LEGACY_VERSIONS } from "@kyro/core";
 import * as sqliteSchema from "./schema.sqlite.js";
 
 type Schema = typeof sqliteSchema;
@@ -121,17 +123,30 @@ export async function openStore(url: string, { onConnectionLost = () => {}, time
     const { default: pg } = await import("pg");
     const { drizzle } = await import("drizzle-orm/node-postgres");
     const { migrate } = await import("drizzle-orm/node-postgres/migrator");
+    const { config, check } = connectionTo(url);
     if (!readOnly) {
       // A migration may rightly take longer than a query.
-      const migrator = new pg.Client({ connectionString: url, connectionTimeoutMillis: timeoutMs });
+      const migrator = new pg.Client({ ...config, connectionTimeoutMillis: timeoutMs });
       migrator.on("error", onConnectionLost);
       await migrator.connect();
-      await migrate(drizzle(migrator), { migrationsFolder: folder("pg") }).finally(() => migrator.end());
+      const work = async () => {
+        check(migrator);
+        await migrate(drizzle(migrator), { migrationsFolder: folder("pg") });
+      };
+      await work().finally(() => migrator.end());
     }
     const pool = new pg.Pool({
-      connectionString: url, max: 10, keepAlive: true, connectionTimeoutMillis: timeoutMs, idle_in_transaction_session_timeout: timeoutMs,
+      ...config, max: 10, keepAlive: true, connectionTimeoutMillis: timeoutMs, idle_in_transaction_session_timeout: timeoutMs,
       // The server gives up first, so that a slow query normally ends with a definite failure and not with a guess.
       statement_timeout: timeoutMs, query_timeout: timeoutMs * 1.2,
+      verify: (client, done) => {
+        try {
+          check(client);
+          done();
+        } catch (error) {
+          done(error as Error);
+        }
+      },
     });
     // Node ends the process on an "error" event that nobody handles. An idle connection reports to the pool, and one
     // that is in use, for example between the queries of a transaction, only to itself.
@@ -336,7 +351,7 @@ export class Store {
     return this.findPayment({ id });
   }
 
-  /** The authorization sent CANON something else than was agreed. Whatever the row said before, money came in. */
+  /** The authorization sent Kyro something else than was agreed. Whatever the row said before, money came in. */
   async markPaidOtherwise(id: string, transfer: Transfer & { paidUnits: string }, failureReason: string): Promise<PaymentRow> {
     const change = { ...transfer, failureReason, payload: null, envelope: null, retainUntil: null, heldSince: null, finalizedAt: Date.now() };
     // One that was answered has a receipt, so it stays recognizable as such.
@@ -423,15 +438,15 @@ export class Store {
     return this.#current(id, null);
   }
 
-  /** Whether any paid response is from before there were keepers. */
+  /** Whether any paid response is in a format that is only read, from before the changeover. */
   async hasLegacy(): Promise<boolean> {
     const { calls } = this.t;
-    return (await this.db.select({ id: calls.id }).from(calls).where(and(isNotNull(calls.paymentId), eq(calls.format, "canon/2"))).limit(1)).length > 0;
+    return (await this.db.select({ id: calls.id }).from(calls).where(and(isNotNull(calls.paymentId), inArray(calls.format, [...LEGACY_VERSIONS]))).limit(1)).length > 0;
   }
-  /** Every response ever signed in the first format, for the archive. */
+  /** Every response ever signed in a former format, for the archive. */
   async legacyCalls(): Promise<{ signature: string; signer: string; key: string | null }[]> {
     const { calls, payments } = this.t;
-    return this.db.select({ signature: calls.signature, signer: calls.signer, key: payments.authorizationKey }).from(calls).leftJoin(payments, eq(calls.paymentId, payments.id)).where(eq(calls.format, "canon/2"));
+    return this.db.select({ signature: calls.signature, signer: calls.signer, key: payments.authorizationKey }).from(calls).leftJoin(payments, eq(calls.paymentId, payments.id)).where(inArray(calls.format, [...LEGACY_VERSIONS]));
   }
 
   async recordCall(call: NewCall): Promise<string> {
@@ -448,7 +463,7 @@ export class Store {
     const { payments } = this.t;
     const { witnessLog: w } = this.t;
     const expired = and(eq(payments.status, "claimed"), lte(payments.validBefore, Number(finalizedTime)));
-    // There is evidence that it was made, and CANON stopped before it wrote that down here.
+    // There is evidence that it was made, and Kyro stopped before it wrote that down here.
     const late = and(eq(payments.status, "claimed"), inArray(payments.authorizationKey, this.db.select({ key: w.key }).from(w).where(eq(w.kind, "late"))));
     return this.db.select().from(payments)
       .where(and(or(inArray(payments.status, ["prepared", "settling"]), expired, late), lt(payments.leaseUntil, now)))
@@ -577,7 +592,7 @@ export class Store {
     await this.#move(this.db, id, ["refunded"], { status: "refund_due", refundTransactionHash: null, refundLogIndex: null });
   }
 
-  /** Which of these transfers to CANON belong to a payment on record. */
+  /** Which of these transfers to Kyro belong to a payment on record. */
   async knownTransfers(transactionHashes: string[]): Promise<Set<string>> {
     const { payments } = this.t;
     const rows = transactionHashes.length ? await this.db.select({ hash: payments.transactionHash, index: payments.transferLogIndex }).from(payments).where(inArray(payments.transactionHash, transactionHashes)) : [];

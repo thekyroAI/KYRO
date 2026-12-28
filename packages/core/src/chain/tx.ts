@@ -2,8 +2,9 @@ import { type Abi, type Address, type Hex, decodeEventLog, decodeFunctionData, e
 import { z } from "zod";
 import { amountFromUnits } from "../decimal.js";
 import type { HandlerResult } from "../envelope.js";
-import { CanonError } from "../errors.js";
-import { type ChainContext, chainSource, rpc, takeSnapshot } from "./config.js";
+import { KyroError } from "../errors.js";
+import { type ChainContext, chainSource, explorerLink, rpc, takeSnapshot } from "./config.js";
+import { chainName } from "./networks.js";
 import { tokenInfo } from "./tokens.js";
 
 export const txInput = z.strictObject({
@@ -100,14 +101,14 @@ export async function readTransaction(chain: ChainContext, input: TxInput): Prom
       client.getTransactionReceipt({ hash: input.hash }).catch(missing),
     ]),
   );
-  if (!tx) throw new CanonError("NOT_FOUND", `No transaction ${input.hash} on Robinhood Chain`);
+  if (!tx) throw new KyroError("NOT_FOUND", `No transaction ${input.hash} on ${chainName(config.chainId)}`);
   const block = receipt && (await rpc(client.getBlock({ blockNumber: receipt.blockNumber })));
 
   const logs = (receipt?.logs ?? []).slice(0, 200).map((log) => decodeLog(log as Log));
   const transfers = logs.filter((log) => log.name === "Transfer" && log.args);
   const addresses = [...new Set(transfers.filter((t) => t.standard === "erc20").map((t) => t.address))].slice(0, 25);
   const tokens = new Map(await Promise.all(addresses.map(async (a) => [a, await tokenInfo(chain, a)] as const)));
-  const explorerUrl = `${config.explorerUrl}/tx/${input.hash}`;
+  const explorerUrl = explorerLink(config, `tx/${input.hash}`);
   const fee = receipt ? receipt.gasUsed * receipt.effectiveGasPrice : null;
 
   return {

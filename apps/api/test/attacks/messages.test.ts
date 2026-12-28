@@ -1,4 +1,4 @@
-import { randomNonce } from "@canon/core";
+import { randomNonce } from "@kyro/core";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { startFacilitator } from "../facilitator.js";
@@ -17,7 +17,7 @@ let api: Api;
 beforeAll(async () => {
   chain = await startChain();
   [facilitator, rpc] = await Promise.all([startFacilitator(chain.rpcUrl, key(4), "t"), rpcProxy(chain.rpcUrl)]);
-  env = { RPC_URL: rpc.url, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "t", TIER_RATE_LIMITS: "9000,9000,9000,9000", MAX_CONCURRENT_READS: "1", READ_QUEUE_SIZE: "0" };
+  env = { RPC_URL: rpc.url, X402_ENFORCE: "true", X402_PAY_TO: chain.vault, X402_FACILITATOR_URL: facilitator.url, X402_FACILITATOR_TOKEN: "t", TIER_RATE_LIMITS: "9000,9001,9002,9003", MAX_CONCURRENT_READS: "1", READ_QUEUE_SIZE: "0" };
   api = await startApi(env);
 }, 60_000);
 afterEach(() => {
@@ -37,9 +37,9 @@ const get = async (headers: Record<string, string>, url = WALLET, on = api, remo
   return { status: response.statusCode, body: response.json() };
 };
 /** The same call over MCP. Its status is made up, because every tool result is a 200. */
-async function tool(p: Payment, args: object = { address: USDG }, secret: string | null = p.headers["x-canon-retrieval-nonce"]!, on = api): Promise<Answer> {
-  const _meta = { "x402/payment": p.payload, ...(secret && { "canon/retrieval-nonce": secret }) };
-  const { result } = (await on.app.inject({ method: "POST", url: "/mcp", headers: { accept: "application/json, text/event-stream" }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "canon_wallet_state", arguments: args, _meta } } })).json();
+async function tool(p: Payment, args: object = { address: USDG }, secret: string | null = p.headers["x-kyro-retrieval-nonce"]!, on = api): Promise<Answer> {
+  const _meta = { "x402/payment": p.payload, ...(secret && { "kyro/retrieval-nonce": secret }) };
+  const { result } = (await on.app.inject({ method: "POST", url: "/mcp", headers: { accept: "application/json, text/event-stream" }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "kyro_wallet_state", arguments: args, _meta } } })).json();
   if (!result.isError) return { status: 200, body: result.structuredContent };
   const text = result.content[0].text as string;
   const body = text.startsWith("{") ? JSON.parse(text) : { error: { code: "SDK", message: text } };
@@ -62,7 +62,7 @@ const STATES: Record<string, (p: Payment) => Promise<unknown>> = {
   "seen, and not checked": async (p) => (facilitator.failNext("verify", 500), get(p.headers)),
   "submitted, without an answer": async (p) => (facilitator.failNext("settle", 502), get(p.headers)),
   "taken by someone else after a failure": async (p) => (facilitator.failNext("verify", 500), await get(p.headers), submitDirectly(chain, p)),
-  "taken before CANON ever saw it": (p) => submitDirectly(chain, p),
+  "taken before Kyro ever saw it": (p) => submitDirectly(chain, p),
   charged: charged,
   "charged, and final": async (p) => (await charged(p), await finalize(), api.service.maintain()),
   delivered: (p) => get(p.headers),
@@ -71,13 +71,13 @@ const STATES: Record<string, (p: Payment) => Promise<unknown>> = {
   "its response lost": async (p) => (await charged(p), api.store.recordLost((await row(p))!.id)),
 };
 const RETRIES: Record<string, (p: Payment) => Promise<Answer>> = {
-  "without the secret": ({ headers: { "x-canon-retrieval-nonce": _, ...headers } }) => get(headers),
+  "without the secret": ({ headers: { "x-kyro-retrieval-nonce": _, ...headers } }) => get(headers),
   "with another secret": (p) => get(present(p.payload, randomNonce()).headers),
   "for something else": (p) => get(p.headers, `/v1/wallet/state?address=${accounts.payer.address}`),
   "with invalid input": (p) => get(p.headers, "/v1/wallet/state?address=nonsense"),
-  "in another version of x402": (p) => get(present({ ...p.payload, x402Version: 1 }, p.headers["x-canon-retrieval-nonce"]).headers),
+  "in another version of x402": (p) => get(present({ ...p.payload, x402Version: 1 }, p.headers["x-kyro-retrieval-nonce"]).headers),
   "with an unreadable payment": (p) => get({ ...p.headers, "payment-signature": "nonsense" }),
-  "with a payment of another kind": (p) => get(present({ ...p.payload, payload: { ...p.payload.payload, signature: "none" } }, p.headers["x-canon-retrieval-nonce"]).headers),
+  "with a payment of another kind": (p) => get(present({ ...p.payload, payload: { ...p.payload.payload, signature: "none" } }, p.headers["x-kyro-retrieval-nonce"]).headers),
   "over MCP without the secret": (p) => tool(p, undefined, null),
   "over MCP with invalid input": (p) => tool(p, { address: "nonsense" }),
   "over MCP for something else": (p) => tool(p, { address: accounts.payer.address }),
@@ -165,13 +165,13 @@ it("asks for another payment only if the first cannot be charged as well", async
 });
 
 it("does not look at the chain for a request over the limit, and says so", async () => {
-  const limited = await startApi({ ...env, TIER_RATE_LIMITS: "1,1,1,300" });
+  const limited = await startApi({ ...env, TIER_RATE_LIMITS: "1,2,3,300" });
   try {
     const p = await authorize(limited);
     await get({}, "/v1/stats", limited);
     const { payload } = p;
     rpc.calls.length = 0;
-    const [rest, mcp] = [await get(present(payload, randomNonce()).headers, WALLET, limited), (await limited.app.inject({ method: "POST", url: "/mcp", payload: { method: "tools/call", params: { name: "canon_wallet_state", arguments: {}, _meta: { "x402/payment": payload } } } })).json()];
+    const [rest, mcp] = [await get(present(payload, randomNonce()).headers, WALLET, limited), (await limited.app.inject({ method: "POST", url: "/mcp", payload: { method: "tools/call", params: { name: "kyro_wallet_state", arguments: {}, _meta: { "x402/payment": payload } } } })).json()];
     for (const body of [rest.body, mcp]) expect(body).toMatchObject({ error: { code: "RATE_LIMITED", message: expect.stringMatching(/not checked.*Do not sign another/) }, payment: { status: "may_be_charged" } });
     expect(rpc.calls.length).toBe(0);
   } finally {

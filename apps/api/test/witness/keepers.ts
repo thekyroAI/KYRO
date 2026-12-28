@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type KeeperClient, type OperatorList, keeperClient, listText } from "@canon/core";
+import { type KeeperClient, type OperatorList, keeperClient, listText } from "@kyro/core";
 import type { Address, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { install } from "../../../keeper/src/schema.js";
@@ -23,13 +23,13 @@ type Running = Awaited<ReturnType<typeof startKeeper>>;
 export async function deployRegister(chain: Chain): Promise<NonNullable<OperatorList["terms"]["register"]>> {
   const publisher = addressOf(PUBLISHER_KEY);
   await chain.test.setBalance({ address: publisher, value: 10n ** 20n });
-  const contract = await chain.deploy("CanonRegistry", "CanonRegistry", [accounts.deployer.address, publisher]);
+  const contract = await chain.deploy("KyroRegistry", "KyroRegistry", [accounts.deployer.address, publisher]);
   return { contract: small(contract), since: Number(await chain.test.getBlockNumber({ cacheTime: 0 })), publisher, keepers: [addressOf(KEEPER_KEYS[0]), addressOf(KEEPER_KEYS[1])], api: small(accounts.oracle.address), free: addressOf(FREE_KEY) };
 }
 
 export async function createKeepers(chain: Chain, list: OperatorList, more: { log?: (level: string, about: object, message: string) => void } = {}) {
   const server = await Server.create();
-  const folder = mkdtempSync(join(tmpdir(), "canon-keepers-"));
+  const folder = mkdtempSync(join(tmpdir(), "kyro-keepers-"));
   const listFile = join(folder, "list.json");
   writeFileSync(listFile, listText(list));
   const names = ["keeper1", "keeper2"] as const;

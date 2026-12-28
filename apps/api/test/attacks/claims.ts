@@ -3,7 +3,7 @@ import { usdgAbi } from "../../src/contracts.js";
 import { type Chain, USDG } from "../harness.js";
 import type { Payment } from "./client.js";
 
-/** What the chain itself says about an authorization. Asks neither CANON nor its database. */
+/** What the chain itself says about an authorization. Asks neither Kyro nor its database. */
 export async function truth(chain: Chain, { payload }: Payment) {
   const { from, nonce, validBefore } = payload.payload.authorization as { from: Hex; nonce: Hex; validBefore: string };
   const at = { address: USDG, abi: usdgAbi } as const;

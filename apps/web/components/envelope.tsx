@@ -1,9 +1,11 @@
 "use client";
-import type { CanonicalEnvelope } from "@canon/core/verify";
+import type { CanonicalEnvelope } from "@kyro/core/verify";
 import { useEffect, useState } from "react";
-import { PINNED_SIGNER, short } from "@/lib/api";
+import { type Info, PINNED_SIGNER, short, useApi } from "@/lib/api";
+import { FREE } from "@/lib/network";
 import { type Checked, checkResponse } from "@/lib/pay";
 import { Code } from "./code";
+import { ChainLink } from "./explorer-link";
 import { Freshness } from "./receipts";
 
 /** Shows a response, checked in this browser rather than by the API. */
@@ -11,6 +13,7 @@ export function EnvelopeView({ envelope }: { envelope: CanonicalEnvelope }) {
   const [result, setResult] = useState<Checked | null>(null);
   const [error, setError] = useState(false);
   const { attestation } = envelope;
+  const { data: info } = useApi<Info>("/v1/oracle/info");
   const [full, setFull] = useState(false);
   useEffect(() => {
     let current = true;
@@ -33,9 +36,12 @@ export function EnvelopeView({ envelope }: { envelope: CanonicalEnvelope }) {
       </div>
       {result?.reason && <p className={`notice ${result.tone}`}>{result.reason}</p>}
       <dl className="facts">
-        <dt>Signer</dt><dd className="mono" title={attestation.signer}>{short(attestation.signer, 8, 6)} <span className="muted">({attestation.paymentTransactionHash ? "as the response says" : PINNED_SIGNER ? "pinned in this app" : "as published by this API"})</span></dd>
+        <dt>Signer</dt><dd><ChainLink kind="address" value={attestation.signer} chain={info?.chain}><span className="mono">{short(attestation.signer, 8, 6)}</span></ChainLink> <span className="muted">({attestation.paymentTransactionHash ? "as the response says" : PINNED_SIGNER ? "pinned in this app" : "as published by this API"})</span></dd>
         <dt>Payload hash</dt><dd className="mono" title={attestation.payloadHash}>{short(attestation.payloadHash, 10, 8)}</dd>
-        <dt>Payment</dt><dd className="mono" title={attestation.paymentTransactionHash ?? undefined}>{attestation.paymentTransactionHash ? short(attestation.paymentTransactionHash, 10, 8) : "None"}</dd>
+        {!FREE && <>
+        <dt>Payment</dt><dd>{attestation.paymentTransactionHash ? <ChainLink kind="tx" value={attestation.paymentTransactionHash} chain={info?.chain}><span className="mono">{short(attestation.paymentTransactionHash, 10, 8)}</span></ChainLink> : "None"}</dd>
+        <dt>Checkpoint</dt><dd>Not anchored yet when it was signed. <a className="link" href="/verify">Verify it later</a> to see its proof</dd>
+        </>}
         <dt>Source</dt><dd>{envelope.sources.map((s) => s.name).join(", ")}, {envelope.sources.at(-1)?.latencyMs} ms{envelope.sources[0]?.blockNumber ? `, block ${envelope.sources[0].blockNumber}` : ""}</dd>
         <dt>Observed</dt><dd>{envelope.observedAt ?? "The source gives no time"}</dd>
       </dl>
@@ -43,7 +49,7 @@ export function EnvelopeView({ envelope }: { envelope: CanonicalEnvelope }) {
         <label><input type="radio" checked={!full} onChange={() => setFull(false)} />Data</label>
         <label><input type="radio" checked={full} onChange={() => setFull(true)} />Signed envelope</label>
       </div>
-      <Code json text={JSON.stringify(full ? envelope : envelope.data, null, 2)} label="response" />
+      <Code light lang="json" text={JSON.stringify(full ? envelope : envelope.data, null, 2)} label="response" />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
-// Mirrored in schema.pg.ts. Change both, then run `pnpm --filter @canon/api db:generate`.
+// Mirrored in schema.pg.ts. Change both, then run `pnpm --filter @kyro/api db:generate`.
 
 /**
  * One row per x402 authorization. Every step is saved before the next one starts, so an interrupted payment can be
@@ -14,7 +14,7 @@ import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqli
  *   claimed -> removed                         the same, and nothing was ever prepared
  *   claimed or settled -> refund_due -> refunded     paid, but never signed
  *   signed -> reversed                         delivered, but a reorganization undid the payment for good
- *   any open one -> paid_otherwise             the authorization sent CANON another amount than was agreed. Money came in,
+ *   any open one -> paid_otherwise             the authorization sent Kyro another amount than was agreed. Money came in,
  *                                              so this is not void, and people have to look at it
  */
 export const PAYMENT_STATUSES = ["claimed", "prepared", "settling", "settled", "signed", "void", "refund_due", "refunded", "reversed", "paid_otherwise"] as const;
@@ -63,7 +63,7 @@ export const payments = sqliteTable("payments", {
   /** When the transfer was seen in a finalized block. Until then a reorganization could still undo it. */
   finalizedAt: integer("finalized_at"),
   claimedAtBlock: text("claimed_at_block").notNull(),
-  /** What arrived, if the authorization sent CANON another amount than was agreed. */
+  /** What arrived, if the authorization sent Kyro another amount than was agreed. */
   paidUnits: text("paid_units"),
   failureReason: text("failure_reason"),
   refundTransactionHash: text("refund_transaction_hash"),
@@ -107,6 +107,8 @@ export const calls = sqliteTable("calls", {
   expiresAt: integer("expires_at").notNull(),
   /** For ordering: `issuedAt` has whole seconds only. */
   createdAt: integer("created_at").notNull(),
+  /** What kind of source the data came from. Null for a response from before this was recorded. */
+  sourceType: text("source_type"),
   isStale: integer("is_stale", { mode: "boolean" }).notNull(),
   latencyMs: integer("latency_ms").notNull(),
   paymentId: text("payment_id").unique().references(() => payments.id),
@@ -117,7 +119,7 @@ export const calls = sqliteTable("calls", {
 export const nonces = sqliteTable("nonces", { nonce: text("nonce").primaryKey(), createdAt: integer("created_at").notNull() });
 
 /**
- * Settlements signed by CANON's own gas wallet, each saved before it is sent. After a crash the same bytes are sent
+ * Settlements signed by Kyro's own gas wallet, each saved before it is sent. After a crash the same bytes are sent
  * again, so a nonce is never given to two payments and never left unused with others waiting behind it.
  */
 export const gasTransactions = sqliteTable("gas_transactions", {
@@ -132,7 +134,7 @@ export const gasTransactions = sqliteTable("gas_transactions", {
   raw: text("raw").notNull(),
   /**
    * The same for every attempt with one nonce. `mined`: in a block that a reorganization could still undo. `lost`: the
-   * nonce was used by a transaction that CANON does not know.
+   * nonce was used by a transaction that Kyro does not know.
    */
   status: text("status", { enum: ["pending", "mined", "final", "lost"] }).notNull(),
   /** Which of the attempts was mined. */

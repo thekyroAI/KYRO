@@ -5,7 +5,7 @@
  *   keeper archive <file>   hand the first keeper the archive that two operators approved, with the settings of the service
  */
 import { readFileSync } from "node:fs";
-import { createChain, keeperClient } from "@canon/core";
+import { createChain, keeperClient } from "@kyro/core";
 import { loadSettings } from "./config.js";
 import { Keeper } from "./keeper.js";
 import { install } from "./schema.js";
