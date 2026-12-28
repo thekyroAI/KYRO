@@ -25,6 +25,8 @@ export interface QuoteConfig {
   twelveDataApiKey: string | null;
   http: HttpOptions;
   maxAgeSeconds: number;
+  /** How long one reading of a feed answers everybody who asks for it. 0 reads the chain for every request. */
+  shareSeconds?: number;
 }
 
 interface Quote {
@@ -64,6 +66,35 @@ function chainlink(chain: ChainContext, maxAgeSeconds: number): Adapter {
         feed: listing.feed, feedDescription: answer.description, roundId: answer.roundId, token: listing.token, uiMultiplier: answer.multiplier,
       },
     };
+  };
+}
+
+/**
+ * One reading for everybody who asks for the same symbol within `seconds`, so that a crowd costs what one visitor does.
+ *
+ * It stays what it is: price, round, block and `fetchedAt` are those of the reading, and are signed as such, so everyone
+ * can see how old it is. The time counts from before the chain was asked. A reading is never used after that, nor once
+ * its price is too old for this API, whatever happens to the chain meanwhile. A failure is not kept.
+ */
+function sharing(read: Adapter, seconds: number, maxAgeSeconds: number) {
+  const readings = new Map<string, { quote: Promise<Quote>; since: number; staleAt: number }>();
+  const held = (symbol: string): Promise<Quote> | undefined => {
+    const reading = readings.get(symbol);
+    return reading && performance.now() - reading.since < seconds * 1000 && Date.now() <= reading.staleAt ? reading.quote : undefined;
+  };
+  return {
+    held,
+    read(symbol: string): Promise<Quote> {
+      const shared = held(symbol);
+      if (shared) return shared;
+      const reading = { quote: read(symbol), since: performance.now(), staleAt: Number.POSITIVE_INFINITY };
+      readings.set(symbol, reading);
+      reading.quote.then(
+        ({ observedAt }) => (reading.staleAt = (observedAt?.getTime() ?? 0) + maxAgeSeconds * 1000),
+        () => readings.get(symbol) === reading && readings.delete(symbol),
+      );
+      return reading.quote;
+    },
   };
 }
 
@@ -141,8 +172,9 @@ const perShare = ({ price, multiplier }: Pick<FeedAnswer, "price" | "multiplier"
 const MAX_SPREAD_BPS = 300;
 
 export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
+  const feeds = sharing(chainlink(chain, config.maxAgeSeconds), config.shareSeconds ?? 0, config.maxAgeSeconds);
   const adapters: Record<QuoteSource, Adapter | null> = {
-    chainlink: chainlink(chain, config.maxAgeSeconds),
+    chainlink: feeds.read,
     finnhub: config.finnhubApiKey
       ? httpAdapter("Finnhub", (s) => `https://finnhub.io/api/v1/quote?symbol=${s}`, { "x-finnhub-token": config.finnhubApiKey }, parseFinnhub, config, ["price_positive"])
       : null,
@@ -152,6 +184,10 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
   };
 
   type Run = <T>(source: QuoteSource, work: () => Promise<T>) => Promise<T>;
+
+  /** A reading that is there already, or on its way, needs no place in the queue. */
+  const ask = (name: QuoteSource, symbol: string, run: Run): Promise<Quote> =>
+    (name === "chainlink" && feeds.held(symbol)) || run(name, () => (adapters[name] as Adapter)(symbol));
 
   /** What the DEX pools hold for a Stock Token, both sides in USD at the price of the feed. */
   async function liquidity(symbol: string, price: Amount): Promise<{ usd: Amount; source: Source; problems: Warning[] }> {
@@ -182,13 +218,13 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
       }
     };
     // One after the other, because a request may hold only one place in the queues at a time.
-    const feed = await attempt("chainlink", "onchain", () => run("chainlink", () => (adapters.chainlink as Adapter)(symbol)));
+    const feed = await attempt("chainlink", "onchain", () => ask("chainlink", symbol, run));
     const pooled = feed && (await attempt("DEX pools", "liquidityUsd", () => run("chainlink", () => liquidity(symbol, feed.price))));
     if (pooled) warnings.push(...pooled.problems);
     let offchain: { name: "finnhub" | "twelvedata"; quote: Quote } | null = null;
     const providers = (["finnhub", "twelvedata"] as const).filter((name) => adapters[name]);
     for (const name of providers) {
-      const quote: Quote | null = offchain ? null : await attempt(name, "offchain", () => run(name, () => (adapters[name] as Adapter)(symbol)));
+      const quote: Quote | null = offchain ? null : await attempt(name, "offchain", () => ask(name, symbol, run));
       if (quote) offchain = { name, quote };
     }
     if (!providers.length) warnings.push({ code: "offchain_not_configured", field: "offchain", message: "No offchain provider is configured on this server, so the onchain price is not compared with one" });
@@ -232,10 +268,9 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
       const warnings = (): Warning[] => skipped.map((s) => ({ code: "source_skipped", message: `${s.source}: ${s.reason}`, field: null }));
       let last: KyroError | undefined;
       for (const name of order) {
-        const adapter = adapters[name];
-        if (!adapter) throw new KyroError("SOURCE_NOT_CONFIGURED", `The ${name} quote source is not configured on this server: it needs an API key. Use source=chainlink or source=auto`);
+        if (!adapters[name]) throw new KyroError("SOURCE_NOT_CONFIGURED", `The ${name} quote source is not configured on this server: it needs an API key. Use source=chainlink or source=auto`);
         try {
-          const quote = await run(name, () => adapter(input.symbol));
+          const quote = await ask(name, input.symbol, run);
           return {
             request: { ...input },
             data: {

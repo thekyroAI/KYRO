@@ -23,7 +23,7 @@ All fields are required, and no others are allowed. A response to a paid call ha
 | `name`, `locator` | What was read, and where. Credentials are removed |
 | `type` | `web` (fetched over HTTPS), `onchain` (read at one block), `inline` (supplied by the caller, so Kyro did not retrieve it) |
 | `role` | `data`, or `lookup` for a source used only to find the data, such as the SEC ticker directory |
-| `fetchedAt`, `latencyMs` | When Kyro had it, and how long that took |
+| `fetchedAt`, `latencyMs` | When Kyro had it, and how long that took. An unpaid price from a feed can be up to 5 seconds older than `issuedAt`, because visitors share a reading. `fetchedAt` and `blockNumber` are always those of the reading |
 | `observedAt` | When the source says it was true. Null if it does not say |
 | `maxAgeSeconds` | How old this source may be before it is stale |
 | `blockNumber`, `contentHash` | The block, or the keccak256 of the document |

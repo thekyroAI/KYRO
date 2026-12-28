@@ -77,6 +77,7 @@ const schema = z.object({
   FINNHUB_API_KEY: optional(z.string()),
   TWELVE_DATA_API_KEY: optional(z.string()),
   QUOTE_MAX_AGE_SECONDS: withDefault(int(1, 604_800), 86_400),
+  QUOTE_SHARE_SECONDS: withDefault(int(0, 30), 5),
   SEC_USER_AGENT: optional(z.string().regex(/@/, "must include a contact email, as the SEC requires")),
   OUTBOUND_USE_ENV_PROXY: withDefault(flag, "false"),
   HTTP_TIMEOUT_MS: withDefault(int(500, 60_000), 10_000),

@@ -40,6 +40,7 @@ Build `Dockerfile.production`. On Railway: a service of its own, in a project ap
 | `CORS_ORIGINS` | `https://example.com`, the website | |
 | `CLIENT_IP_HEADER` | `x-real-ip` on Railway | Without it all visitors could share one limit, so the API does not start |
 | `MAINTENANCE_INTERVAL_SECONDS` | `3600` | Lets a database sleep that is paid by the hour |
+| `MAX_CONCURRENT_READS` | `4` with free plans of both providers | More reads at once run into their limits. The rest waits in line for up to 10 seconds |
 | `SEC_USER_AGENT` | Optional | The SEC asks for a contact. Without it, SEC documents are not read |
 
 `NODE_ENV`, `HOST` and `PORT` are in the image. Leave out `ORACLE_PRIVATE_KEY`, `X402_ENFORCE`, `CHECKPOINT_INTERVAL_SECONDS` and every address of a contract. If something is missing or wrong, the API ends before it listens and says which setting it is, without its value.

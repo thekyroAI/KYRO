@@ -169,6 +169,8 @@ export class KyroService {
     this.#http = { ...DEFAULT_HTTP, timeoutMs: env.HTTP_TIMEOUT_MS, useEnvProxy: env.OUTBOUND_USE_ENV_PROXY };
     this.#quotes = createQuoteReader(this.chain, {
       finnhubApiKey: env.FINNHUB_API_KEY ?? null, twelveDataApiKey: env.TWELVE_DATA_API_KEY ?? null, http: this.#http, maxAgeSeconds: env.QUOTE_MAX_AGE_SECONDS,
+      // Whoever pays gets a reading of their own.
+      shareSeconds: env.X402_ENFORCE ? 0 : env.QUOTE_SHARE_SECONDS,
     });
   }
 

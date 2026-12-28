@@ -11,6 +11,8 @@ import { chainName } from "./networks.js";
  *  - No provider answers anything before it has shown that it serves the right chain, and it has to show that again and again.
  *  - A block that one provider has reported may be unknown to the other. Nobody is asked about a block that they have not
  *    reached, because some servers then leave out what they do not know, without saying so.
+ *  - A provider that limits requests is not down. It gets a short pause, and nobody asks it before that is over, because
+ *    asking at once again only makes the limit last.
  *  - A contract that rejects a call would do so everywhere. That is an answer, and no reason to ask somebody else.
  *  - A transaction is never sent here twice.
  */
@@ -36,8 +38,14 @@ export interface FailoverOptions {
 const REST_MS = 15_000;
 /** A healthy chain head is seconds old. */
 const STALE_HEAD_SECONDS = 60;
-/** If nobody answered: a provider that limits requests often does so for less than a second. */
+/** If nobody answered. */
 const PAUSES_MS = [150, 400, 900];
+/** The pause of a provider that limits requests. Most limits count by the second, so it soon stays at one. Only if nothing gets through for long, it is not worth waiting for. */
+const LIMIT_PAUSES_MS = [250, 250, 250, 250, 500, 1000, 1000, 4000];
+/** Those who wait for a pause to end do not all ask in the same moment. */
+const SPREAD_MS = 250;
+/** Nobody waits for the end of a longer pause than this. */
+const MAX_WAIT_MS = 2000;
 const HEAD_ATTEMPTS = 4;
 const HEAD_PAUSE_MS = 250;
 
@@ -57,6 +65,12 @@ interface Provider {
   /** On a clock that only goes forward, as are the others. */
   verifiedUntil: number;
   restsUntil: number;
+  /** While it limits requests. */
+  limitedUntil: number;
+  limitedAt: number;
+  /** Pauses in a row without any answer in between. */
+  limits: number;
+  asksHead: Promise<void> | null;
   /** The newest block that it has reported. */
   head: bigint;
   state: "ok" | "unavailable" | "not_asked_yet";
@@ -78,6 +92,9 @@ const isOutage = (error: unknown) => {
   return !errors.some((e) => e.name === "RpcRequestError") || errors.some((e) => e.code === 429 || e.code === -32005);
 };
 
+/** The provider is there, and has had too many requests. */
+const isLimit = (error: unknown) => [...chainOf(error)].some((e) => e.status === 429 || (e.name === "RpcRequestError" && (e.code === 429 || e.code === -32005)));
+
 const pinned = ({ method, params }: Call): bigint | null => {
   const list = Array.isArray(params) ? params : [];
   const block = method === "eth_getLogs" ? (list[0] as { toBlock?: unknown } | undefined)?.toBlock : method in BLOCK_AT ? list[BLOCK_AT[method] as number] : undefined;
@@ -93,17 +110,32 @@ export function createFailover(urls: readonly [primary: string, fallback: string
   const chain = defineChain({ id: chainId, name: chainName(chainId), nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [] } } });
   const providers = urls.map((url, i): Provider => {
     const { request } = http(url, { batch: { batchSize: 50 }, timeout: timeoutMs, retryCount: 0 })({ chain, retryCount: 0 });
-    return { name: i === 0 ? "primary" : "fallback", send: (call) => request(call as never), verified: null, verifiedUntil: 0, restsUntil: 0, head: 0n, state: "not_asked_yet" };
+    return { name: i === 0 ? "primary" : "fallback", send: (call) => request(call as never), verified: null, verifiedUntil: 0, restsUntil: 0, limitedUntil: 0, limitedAt: Number.NEGATIVE_INFINITY, limits: 0, asksHead: null, head: 0n, state: "not_asked_yet" };
   });
   const now = () => performance.now();
 
-  const fell = (provider: Provider, why: string) => {
-    provider.restsUntil = now() + REST_MS;
+  const fell = (provider: Provider, why: string, restMs = REST_MS) => {
+    provider.restsUntil = Math.max(provider.restsUntil, now() + restMs);
     if (provider.state !== "unavailable") notify(`The ${provider.name} RPC provider ${why}`);
     provider.state = "unavailable";
   };
-  const rose = (provider: Provider) => {
-    provider.restsUntil = 0;
+  /** `asked` is when the request was sent. Many requests sent at once count as one, however many of them are refused. */
+  const limited = (provider: Provider, asked: number) => {
+    if (asked <= provider.limitedAt) return;
+    const pause = LIMIT_PAUSES_MS[Math.min(provider.limits++, LIMIT_PAUSES_MS.length - 1)] as number;
+    provider.limitedAt = now();
+    provider.limitedUntil = provider.limitedAt + pause;
+    fell(provider, "does not answer", 0);
+  };
+  const failed = (provider: Provider, error: unknown, asked: number) => {
+    if (error instanceof WrongChain) fell(provider, `serves another chain than ${chainName(chainId)}, and is not used`);
+    else if (isLimit(error)) limited(provider, asked);
+    else fell(provider, "does not answer");
+  };
+  const rose = (provider: Provider, asked = now()) => {
+    // An answer to an older request does not show that the limit is over.
+    if (asked <= provider.limitedAt && provider.limitedUntil > now()) return;
+    provider.restsUntil = provider.limitedUntil = provider.limits = 0;
     if (provider.state === "unavailable") notify(`The ${provider.name} RPC provider answers again`);
     provider.state = "ok";
   };
@@ -126,7 +158,8 @@ export function createFailover(urls: readonly [primary: string, fallback: string
     for (let attempt = 0; provider.head < block; attempt++) {
       if (attempt === HEAD_ATTEMPTS) throw new Behind(`The ${provider.name} RPC provider has not reached this block`);
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, HEAD_PAUSE_MS));
-      learn(provider, BigInt((await provider.send({ method: "eth_blockNumber" })) as string));
+      // One question for everybody who waits.
+      await (provider.asksHead ??= provider.send({ method: "eth_blockNumber" }).then((head) => learn(provider, BigInt(head as string))).finally(() => (provider.asksHead = null)));
     }
   }
   const learn = (provider: Provider, block: bigint) => {
@@ -144,8 +177,21 @@ export function createFailover(urls: readonly [primary: string, fallback: string
     return answer;
   }
 
+  /**
+   * Whom to ask now, or how long to wait instead. A provider that only limits requests for a moment is worth waiting for,
+   * rather than asking one that is down.
+   */
+  function choose(): Provider[] | number {
+    const ready = inOrder().filter((provider) => provider.limitedUntil <= now());
+    const wait = Math.min(...providers.map((provider) => provider.limitedUntil - now()).filter((ms) => ms > 0));
+    if (ready.some((provider) => provider.restsUntil <= now()) || !Number.isFinite(wait)) return ready;
+    return wait <= MAX_WAIT_MS ? wait : ready;
+  }
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
   /** The preferred order: the first provider first, unless it rests. */
-  const inOrder = () => [...providers].sort((a, b) => Number(a.restsUntil > now()) - Number(b.restsUntil > now()));
+  const inOrder = () => [...providers].sort((a, b) => Number(rests(a)) - Number(rests(b)));
+  const rests = ({ restsUntil, limitedUntil }: Provider) => Math.max(restsUntil, limitedUntil) > now();
 
   async function request(call: Call): Promise<unknown> {
     if (!READS.has(call.method)) {
@@ -154,23 +200,38 @@ export function createFailover(urls: readonly [primary: string, fallback: string
       return primary.send(call);
     }
     const started = now();
-    for (let round = 0; ; round++) {
-      try {
-        return await askAll(call);
-      } catch (error) {
-        const pause = PAUSES_MS[round];
-        // Not after a long wait, because whoever asked is waiting too.
-        if (pause === undefined || isRevert(error) || !(error instanceof Error) || error instanceof WrongChain || !isOutage(error) || now() - started > timeoutMs) throw error;
-        await new Promise((resolve) => setTimeout(resolve, pause));
+    let last: unknown = new Error("All RPC providers limit requests");
+    for (let round = 0; ; ) {
+      const chosen = choose();
+      if (typeof chosen !== "number") {
+        if (!chosen.length) throw last;
+        try {
+          return await askAll(call, chosen);
+        } catch (error) {
+          last = error;
+          if (isRevert(error) || !(error instanceof Error) || error instanceof WrongChain || !isOutage(error)) throw error;
+        }
+      }
+      // Not after a long wait, because whoever asked is waiting too.
+      if (now() - started > timeoutMs) throw last;
+      const next = choose();
+      if (typeof next === "number") await sleep(next + Math.random() * SPREAD_MS);
+      else {
+        const pause = PAUSES_MS[round++];
+        if (pause === undefined) throw last;
+        await sleep(pause);
       }
     }
   }
 
-  async function askAll(call: Call): Promise<unknown> {
+  async function askAll(call: Call, order: Provider[]): Promise<unknown> {
     const wantsHead = call.method === "eth_getBlockByNumber" && Array.isArray(call.params) && call.params[0] === "latest";
     let first: unknown;
     let old: { provider: Provider; answer: unknown; head: Head } | null = null;
-    for (const provider of inOrder()) {
+    for (const provider of order) {
+      // The one before it only limits requests for a moment, and this one is down.
+      if (first !== undefined && provider.restsUntil > now() && typeof choose() === "number") break;
+      const asked = now();
       try {
         const answer = await ask(provider, call);
         const head = wantsHead ? headIn(answer) : null;
@@ -181,16 +242,15 @@ export function createFailover(urls: readonly [primary: string, fallback: string
           continue;
         }
         if (old) fell(old.provider, "has fallen behind the chain");
-        rose(provider);
+        rose(provider, asked);
         return answer;
       } catch (error) {
         if (isRevert(error)) {
-          rose(provider);
+          rose(provider, asked);
           throw error;
         }
-        if (error instanceof WrongChain) fell(provider, `serves another chain than ${chainName(chainId)}, and is not used`);
-        else if (error instanceof Behind) fell(provider, "has fallen behind the chain");
-        else if (isOutage(error)) fell(provider, "does not answer");
+        if (error instanceof Behind) fell(provider, "has fallen behind the chain");
+        else if (error instanceof WrongChain || isOutage(error)) failed(provider, error, asked);
         first ??= error;
       }
     }
@@ -198,14 +258,16 @@ export function createFailover(urls: readonly [primary: string, fallback: string
     throw first;
   }
 
-  const survey = () =>
-    Promise.all(providers.map(async (provider) => ({
+  const survey = () => {
+    const asked = now();
+    return Promise.all(providers.map(async (provider) => ({
       provider: provider.name,
-      state: await verify(provider).then(() => (rose(provider), "right" as const), (error: unknown) => {
-        fell(provider, error instanceof WrongChain ? `serves another chain than ${chainName(chainId)}, and is not used` : "does not answer");
+      state: await verify(provider).then(() => (rose(provider, asked), "right" as const), (error: unknown) => {
+        failed(provider, error, asked);
         return error instanceof WrongChain ? ("wrong" as const) : ("none" as const);
       }),
     })));
+  };
 
   return {
     transport: custom({ request: request as never }, { retryCount: 0 }),
@@ -215,14 +277,17 @@ export function createFailover(urls: readonly [primary: string, fallback: string
       let wrong: WrongChain | undefined;
       let cause: unknown;
       for (const provider of inOrder()) {
+        const asked = now();
         try {
           return await verify(provider);
         } catch (error) {
-          fell(provider, error instanceof WrongChain ? `serves another chain than ${chainName(chainId)}, and is not used` : "does not answer");
+          failed(provider, error, asked);
           if (error instanceof WrongChain) wrong ??= error;
           else cause ??= error;
         }
       }
+      // Then the check is worth a short wait, as every other question is.
+      if (isLimit(cause) && (await request({ method: "eth_chainId" }).then(() => true, () => false))) return;
       // While one may still be the right one, nothing shows that the setting is wrong.
       if (wrong && !cause) throw new KyroError("UPSTREAM_INVALID", wrong.message);
       throw new KyroError("UPSTREAM_UNAVAILABLE", "No RPC of the chain did answer", { cause });
