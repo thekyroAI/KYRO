@@ -150,8 +150,10 @@ describe.skipIf(!HAS_CLUSTERS)("the chain against a decision", () => {
     const p = await falseVoid();
     await land(p);
     const [{ seq }] = (await world.sql("SELECT max(seq) - 1 AS seq FROM canon_witness.history WHERE kind = 'decide'")) as [{ seq: string }];
+    // Signed before the stop, because an API that has noticed it makes no offer to sign.
+    const q = await world.pay(api);
     await refused(/Everything is stopped/, "carol", "operator", ["audit", "--since", seq, "--freeze"]);
-    await expect(world.pay(api).then((q) => world.ask(api, q))).resolves.toMatchObject({ status: 503 });
+    await expect(world.ask(api, q)).resolves.toMatchObject({ status: 503 });
     await both("witness", ["disprove", p.key]);
     await both("witness", ["resume"]);
     expect(await ok("carol", "operator", ["audit"])).toMatch(/"wrong": \[\]/);
