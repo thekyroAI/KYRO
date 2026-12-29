@@ -64,6 +64,8 @@ export async function signPayment(required: PaymentRequired, explorerUrl: string
 export interface Checked { tone: "good" | "warn" | "bad"; label: string; reason: string | null; expired: boolean; staleNow: boolean }
 /** Where the page takes what it needs. Only `pin` and `signer` are trusted, and they were fixed when it was built. */
 export interface CheckOptions { pin: string | null; signer: string | null; client: Reader | null; lists: () => Promise<readonly PublishedList[]>; published: () => Promise<string>; now?: Date }
+/** Whoever changed a response could have changed its times too, so nothing is said about them. */
+const invalid = (reason: string | null): Checked => ({ tone: "bad", label: "Invalid", reason, expired: false, staleNow: false });
 const defaults = (): CheckOptions => ({
   pin: process.env.NEXT_PUBLIC_OPERATOR_LIST || null, signer: PINNED_SIGNER, client: createPublicClient({ transport: http(RPC_URL) }),
   lists: async () => (await getJson<{ lists: PublishedList[] }>("/v1/operators")).lists,
@@ -79,7 +81,8 @@ export async function checkResponse(envelope: unknown, options: Partial<CheckOpt
   const { attestation, schemaVersion } = (envelope ?? {}) as Partial<CanonicalEnvelope>;
   if (isLegacyVersion(schemaVersion)) {
     const { valid, reason, expired, staleNow } = await checkLegacyAttestation(envelope, String(attestation?.signer));
-    return { tone: valid ? "warn" : "bad", label: valid ? "Old format, proves nothing" : "Invalid", expired, staleNow, reason: reason ?? "Its one signature could have been made by whoever has the old key. Only the archive that the operators approved shows whether Kyro sent it, and nothing in it shows a payment." };
+    if (!valid) return invalid(reason);
+    return { tone: "warn", label: "Old format, proves nothing", expired, staleNow, reason: reason ?? "Its one signature could have been made by whoever has the old key. Only the archive that the operators approved shows whether Kyro sent it, and nothing in it shows a payment." };
   }
   const intact = await checkAttestation(envelope, String(attestation?.signer), { now });
   const { expired, staleNow } = intact;
@@ -88,7 +91,7 @@ export async function checkResponse(envelope: unknown, options: Partial<CheckOpt
     if (!intact.valid) {
       const { recoveredSigner: made } = intact;
       const reason = made && made !== attestation.signer ? `Content and signature do not belong together: the signature leads to ${made}, and the response names ${attestation.signer}.` : intact.reason;
-      return { tone: "bad", label: "Invalid", reason, expired, staleNow };
+      return invalid(reason);
     }
     const at = /^([1-9]\d{0,8}):(0x[0-9a-f]{64})$/.exec(pin ?? "");
     if (!at) return unknown("This page was built without the list of operators to trust, so it cannot tell whose signatures count.");
@@ -101,9 +104,10 @@ export async function checkResponse(envelope: unknown, options: Partial<CheckOpt
     const checked = await verifyPaidResponse(envelope, { rules, client, now });
     if (checked.status === "valid" && checked.expired) return { tone: "warn", label: "Paid for, and expired", reason: `Genuine and paid for, but only good until ${attestation.expiresAt}. Do not act on it.`, expired: true, staleNow };
     if (checked.status === "valid") return { tone: "good", label: "Verified, and paid for", reason: null, expired: checked.expired, staleNow };
-    return checked.status === "invalid" ? { tone: "bad", label: "Invalid", reason: checked.reason, expired, staleNow } : unknown(checked.reason);
+    return checked.status === "invalid" ? invalid(checked.reason) : unknown(checked.reason);
   }
   const result = await verifyCanonicalEnvelope(envelope, signer ?? (await published()), { now });
-  if (result.valid && result.expired) return { tone: "warn", label: "Signed, not paid for, and expired", reason: `It was only good until ${attestation?.expiresAt}. Do not act on it.`, expired: true, staleNow: result.staleNow };
-  return { tone: result.valid ? "good" : "bad", label: result.valid ? (FREE ? "Signed by Kyro" : "Signed, and not a paid response") : "Invalid", reason: result.reason, expired: result.expired, staleNow: result.staleNow };
+  if (!result.valid) return invalid(result.reason);
+  if (result.expired) return { tone: "warn", label: "Signed, not paid for, and expired", reason: `It was only good until ${attestation?.expiresAt}. Do not act on it.`, expired: true, staleNow: result.staleNow };
+  return { tone: "good", label: FREE ? "Signed by Kyro" : "Signed, and not a paid response", reason: result.reason, expired: result.expired, staleNow: result.staleNow };
 }

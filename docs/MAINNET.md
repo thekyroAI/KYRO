@@ -89,6 +89,7 @@ The API holds nothing that a visitor needs later: each response proves itself. S
 
 ## What this does not promise
 
-- The three prices come from Chainlink on the chain. Outside of market hours they stand still. Each response says when the price was observed.
+- The three prices come from Chainlink on the chain. The feeds update when a price moves by 0.5%, or after 24 hours, and not while US markets are closed. Each response says when the price was observed. On weekends it has the signed warning `market_closed`. Holidays have no warning.
+- A quote is refused with `UPSTREAM_UNAVAILABLE` while the latest block that a provider knows is more than two minutes old.
 - Kyro reads the chain through its providers and believes them. If both lie in the same way, Kyro signs that.
 - There is one instance. While the host replaces it, requests fail for some seconds.

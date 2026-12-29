@@ -61,7 +61,7 @@ export function Receipts({ full = false }: { full?: boolean }) {
             {rows.map((r) => (
               <tr key={r.id}>
                 <td title={ENDPOINT_LABEL[r.endpoint]}><span className="mono">{r.endpoint}</span></td>
-                <td>{r.sourceType ?? <span className="muted" title="Recorded before source types were">Not recorded</span>} <Freshness stale={r.isStale} /></td>
+                <td>{r.sourceType ?? <span className="muted" title="Recorded before source types were">Not recorded</span>} {r.endpoint === "/v1/quote" && !r.isStale ? <span className="badge" title="When it was signed, the price was not older than its limit. The response says when the price was set">Within age limit</span> : <Freshness stale={r.isStale} />}</td>
                 <td className="num">{r.latencyMs.toLocaleString("en-US")} ms</td>
                 <td className="mono" title={r.payloadHash}>{short(r.payloadHash, 8, 6)}</td>
                 <td><ChainLink kind="address" value={r.signer} chain={info?.chain}><span className="mono">{short(r.signer, 4, 4)}</span></ChainLink></td>

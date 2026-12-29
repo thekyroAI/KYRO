@@ -20,6 +20,8 @@ const market = await deployMarket(chain);
 await world.start(/^active$/, {
   ...market.env, PORT: "4000", LOG_LEVEL: "warn", PUBLIC_API_URL: "http://localhost:4000", REGISTRY_ADDRESS: chain.registry, STAKING_ADDRESS: chain.staking, CHECKPOINT_INTERVAL_SECONDS: "15",
 });
+// A chain on which nobody does anything makes no blocks, and quotes are refused once the latest one is two minutes old.
+setInterval(() => void chain.test.mine({ blocks: 1 }).catch(() => {}), 30_000).unref();
 const { version, hash } = pinOf(world.list);
 console.log(`Kyro local stack: TEST DATA on a local chain, not Robinhood Chain.
 

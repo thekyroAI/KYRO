@@ -1,4 +1,4 @@
-import { verifyCanonicalEnvelope } from "@kyro/core";
+import { isMarketWeekend, verifyCanonicalEnvelope } from "@kyro/core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { type Address, encodeFunctionData, erc20Abi, maxUint256 } from "viem";
@@ -37,7 +37,7 @@ describe("quotes", () => {
     expect(status).toBe(200);
     await authentic(body);
     expect(body.data).toMatchObject({ symbol: "AAPL", provider: "chainlink", basis: "per_token", price: { decimal: "250.12345678", units: "25012345678", decimals: 8 }, uiMultiplier: { decimal: "1.0005" } });
-    expect(body).toMatchObject({ endpoint: "/v1/quote", sourceType: "onchain", isStale: false, validation: { status: "passed" }, attestation: { paymentTransactionHash: null, paymentAuthorizationNonce: null } });
+    expect(body).toMatchObject({ endpoint: "/v1/quote", sourceType: "onchain", isStale: false, validation: { status: isMarketWeekend(new Date()) ? "passed_with_warnings" : "passed" }, attestation: { paymentTransactionHash: null, paymentAuthorizationNonce: null } });
     expect(body.validation.checks).toEqual(["data_schema", "chain_id", "feed_matches_symbol", "token_matches_symbol", "price_positive", ...(body.validation.checks.includes("oracle_not_paused") ? ["oracle_not_paused"] : [])]);
     expect(body.request).toEqual({ symbol: "AAPL", source: "auto" });
   });

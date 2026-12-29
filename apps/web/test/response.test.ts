@@ -35,3 +35,14 @@ it("takes no free response, and no response to another payment, for the one that
   answer({ ...(await sign(true)), attestation: { ...(await sign(true)).attestation, paymentAuthorizationNonce: `0x${"12".repeat(32)}` } });
   await expect(callOracle("/v1/normalize", {}, payment)).rejects.toMatchObject({ code: "BAD_REPLY" });
 });
+
+it("calls a changed response invalid and nothing else, because its times prove nothing either", async () => {
+  const only = { tone: "bad", label: "Invalid", expired: false, staleNow: false, reason: expect.any(String) };
+  const genuine = await sign(false);
+  expect(await checkResponse(genuine, options)).toMatchObject({ tone: "good", staleNow: true });
+  for (const forged of [{ ...genuine, data: {} }, { ...(await sign(true)), data: {} }, { ...genuine, schemaVersion: "canon/2" }, {}, null]) expect(await checkResponse(forged, options)).toEqual(only);
+  expect(await checkResponse(genuine, { ...options, signer: `0x${"22".repeat(20)}` }), "signed by somebody else").toEqual(only);
+  const later = new Date(Date.now() + 3_600_000);
+  expect(await checkResponse(genuine, { ...options, now: later }), "genuine and expired").toMatchObject({ tone: "warn", expired: true });
+  expect(await checkResponse({ ...genuine, data: {} }, { ...options, now: later }), "forged and expired").toEqual(only);
+});

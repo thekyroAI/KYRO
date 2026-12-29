@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type ChainContext, chainSource, explorerLink, takeSnapshot } from "../chain/config.js";
+import { type ChainContext, MAX_BLOCK_AGE_SECONDS, type Snapshot, chainSource, explorerLink, takeSnapshot } from "../chain/config.js";
 import { readPools } from "../chain/dex.js";
 import { type FeedAnswer, readFeed } from "../chain/feed.js";
 import { requireToken } from "../chain/tokens.js";
@@ -37,6 +37,8 @@ interface Quote {
    */
   basis: "per_share" | "per_token";
   observedAt: Date | null;
+  /** When the block was made that a price from the chain was read at. */
+  blockTime?: Date;
   source: Source;
   detail: Record<string, unknown>;
   checks: string[];
@@ -44,17 +46,38 @@ interface Quote {
 
 type Adapter = (symbol: string) => Promise<Quote>;
 
+/** A provider that has fallen behind still answers, with a price that may have been replaced since. That is no quote. */
+async function takeRecentSnapshot(chain: ChainContext): Promise<Snapshot> {
+  const snapshot = await takeSnapshot(chain);
+  if (Date.now() - snapshot.observedAt.getTime() > MAX_BLOCK_AGE_SECONDS * 1000)
+    throw new KyroError("UPSTREAM_UNAVAILABLE", `The latest block of the chain is more than ${MAX_BLOCK_AGE_SECONDS / 60} minutes old, so its price may be out of date`);
+  return snapshot;
+}
+
+const NEW_YORK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", hourCycle: "h23" });
+
+/** From Friday to Sunday, 20:00 in New York, no session of the US stock markets is open, and the feeds do not update. Holidays are not known here. */
+export function isMarketWeekend(at: Date): boolean {
+  const parts = Object.fromEntries(NEW_YORK.formatToParts(at).map(({ type, value }) => [type, value]));
+  const evening = Number(parts.hour) >= 20;
+  return parts.weekday === "Sat" || (parts.weekday === "Fri" && evening) || (parts.weekday === "Sun" && !evening);
+}
+
+const weekendWarnings = (): Warning[] =>
+  isMarketWeekend(new Date(Date.now())) ? [{ code: "market_closed", field: "price", message: "US stock markets are closed for the weekend, so the Chainlink feed does not update. This is its last price from before" }] : [];
+
 function chainlink(chain: ChainContext, maxAgeSeconds: number): Adapter {
   return async (symbol) => {
     const listing = chain.config.equities[symbol];
     if (!listing) throw new KyroError("NOT_FOUND", `No Chainlink feed is configured for ${symbol}`);
-    const snapshot = await takeSnapshot(chain);
+    const snapshot = await takeRecentSnapshot(chain);
     const answer = await readFeed(chain, symbol, listing, snapshot.blockNumber);
     const { observedAt, paused } = answer;
     return {
       price: answer.price,
       basis: "per_token",
       observedAt,
+      blockTime: snapshot.observedAt,
       source: {
         ...chainSource(snapshot, explorerLink(chain.config, `address/${listing.feed}`), "Chainlink Data Feed"),
         observedAt: observedAt.toISOString(),
@@ -74,7 +97,7 @@ function chainlink(chain: ChainContext, maxAgeSeconds: number): Adapter {
  *
  * It stays what it is: price, round, block and `fetchedAt` are those of the reading, and are signed as such, so everyone
  * can see how old it is. The time counts from before the chain was asked. A reading is never used after that, nor once
- * its price is too old for this API, whatever happens to the chain meanwhile. A failure is not kept.
+ * its price or its block is too old for this API, whatever happens to the chain meanwhile. A failure is not kept.
  */
 function sharing(read: Adapter, seconds: number, maxAgeSeconds: number) {
   const readings = new Map<string, { quote: Promise<Quote>; since: number; staleAt: number }>();
@@ -90,7 +113,7 @@ function sharing(read: Adapter, seconds: number, maxAgeSeconds: number) {
       const reading = { quote: read(symbol), since: performance.now(), staleAt: Number.POSITIVE_INFINITY };
       readings.set(symbol, reading);
       reading.quote.then(
-        ({ observedAt }) => (reading.staleAt = (observedAt?.getTime() ?? 0) + maxAgeSeconds * 1000),
+        ({ observedAt, blockTime }) => (reading.staleAt = Math.min((observedAt?.getTime() ?? 0) + maxAgeSeconds * 1000, (blockTime?.getTime() ?? 0) + MAX_BLOCK_AGE_SECONDS * 1000)),
         () => readings.get(symbol) === reading && readings.delete(symbol),
       );
       return reading.quote;
@@ -192,7 +215,7 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
   /** What the DEX pools hold for a Stock Token, both sides in USD at the price of the feed. */
   async function liquidity(symbol: string, price: Amount): Promise<{ usd: Amount; source: Source; problems: Warning[] }> {
     const listing = chain.config.equities[symbol] as { token: `0x${string}` };
-    const snapshot = await takeSnapshot(chain);
+    const snapshot = await takeRecentSnapshot(chain);
     const [token, usdg] = await Promise.all([requireToken(chain, listing.token), requireToken(chain, chain.config.usdg)]);
     const { pools, problems } = await readPools(chain, token, usdg, snapshot.blockNumber);
     let units = 0n;
@@ -219,6 +242,7 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
     };
     // One after the other, because a request may hold only one place in the queues at a time.
     const feed = await attempt("chainlink", "onchain", () => ask("chainlink", symbol, run));
+    if (feed) warnings.push(...weekendWarnings());
     const pooled = feed && (await attempt("DEX pools", "liquidityUsd", () => run("chainlink", () => liquidity(symbol, feed.price))));
     if (pooled) warnings.push(...pooled.problems);
     let offchain: { name: "finnhub" | "twelvedata"; quote: Quote } | null = null;
@@ -278,7 +302,7 @@ export function createQuoteReader(chain: ChainContext, config: QuoteConfig) {
             },
             sources: [quote.source],
             checks: quote.checks,
-            warnings: warnings(),
+            warnings: [...warnings(), ...(name === "chainlink" ? weekendWarnings() : [])],
           };
         } catch (error) {
           // Being busy says nothing about the source. Another one can mean a different price, so it is no way out.

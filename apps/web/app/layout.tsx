@@ -33,7 +33,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <div className="wrap">
             <div className="about">
               <div className="brand"><Logo /></div>
-              <p>Signed data for AI agents. Kyro is an independent project. It is not affiliated with Robinhood.{FREE && " It is free, read-only and comes without any guarantee. Nothing here is financial advice."}</p>
+              <p>Signed data for AI agents. Kyro is an independent project. It is not affiliated with Robinhood or Chainlink.{FREE && " It is free, read-only and comes without any guarantee. Nothing here is financial advice."}</p>
               <SocialLinks />
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/verify">Verify a response</Link><Link href="/mcp">MCP server</Link></nav>

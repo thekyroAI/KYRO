@@ -119,7 +119,7 @@ export async function takeSnapshot(chain: ChainContext): Promise<Snapshot> {
 }
 
 /** A healthy chain head is seconds old, so an older one means that the RPC has fallen behind. */
-const MAX_BLOCK_AGE_SECONDS = 120;
+export const MAX_BLOCK_AGE_SECONDS = 120;
 
 export function chainSource(snapshot: Snapshot, locator: string | null, name = snapshot.chainName): Source {
   return {

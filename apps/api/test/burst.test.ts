@@ -1,7 +1,7 @@
 // Crowds of visitors, and two providers on this machine that limit requests as real ones do.
 import { type Server, createServer } from "node:http";
 import { type AddressInfo } from "node:net";
-import { type CanonicalEnvelope, KyroError, checkAttestation, createChain, createQuoteReader, takeSnapshot } from "@kyro/core";
+import { type CanonicalEnvelope, KyroError, checkAttestation, createChain, createQuoteReader, inconsistency, isMarketWeekend, takeSnapshot } from "@kyro/core";
 import { encodeAbiParameters, parseAbiParameters, toFunctionSelector } from "viem";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
@@ -24,6 +24,8 @@ class Node {
   chainId = 4663;
   /** When the price was set, in seconds before now. */
   priceAge = 1;
+  /** How far the newest block that this node knows is behind, in seconds. */
+  behind = 0;
   delayMs = 5;
   asked: string[] = [];
   refused = 0;
@@ -56,7 +58,7 @@ class Node {
     const now = Math.floor(Date.now() / 1000);
     if (method === "eth_chainId") return { result: hex(this.chainId) };
     if (method === "eth_blockNumber") return { result: hex(now) };
-    if (method === "eth_getBlockByNumber") return { result: { number: hex(now), timestamp: hex(now), hash: HASH, parentHash: HASH, transactions: [], uncles: [], gasLimit: "0x1", gasUsed: "0x0", size: "0x1", baseFeePerGas: "0x1", difficulty: "0x0", totalDifficulty: "0x0", nonce: "0x0000000000000000" } };
+    if (method === "eth_getBlockByNumber") return { result: { number: hex(now), timestamp: hex(now - this.behind), hash: HASH, parentHash: HASH, transactions: [], uncles: [], gasLimit: "0x1", gasUsed: "0x0", size: "0x1", baseFeePerGas: "0x1", difficulty: "0x0", totalDifficulty: "0x0", nonce: "0x0000000000000000" } };
     const symbol = names.get(params[0].to.toLowerCase()) as string;
     const time = BigInt(now - this.priceAge);
     const results: Record<string, () => string> = {
@@ -83,6 +85,7 @@ beforeEach(async () => {
   for (const { server } of [one, two]) await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 });
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await api?.close();
   api = undefined;
@@ -194,6 +197,71 @@ describe("how old a shared price may be", () => {
     later(5_001);
     await expect(price(reader)).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", message: expect.stringContaining("paused") });
     await expect(price(reader)).rejects.toBeInstanceOf(KyroError);
+  });
+});
+
+describe("a chain that stands still, or a provider that has fallen behind", () => {
+  const reader = (shareSeconds = 0) => createQuoteReader(createChain({ ...settings, rpcUrl: one.url, timeoutMs: 800 }, { fallbackUrl: two.url }), { finnhubApiKey: null, twelveDataApiKey: null, http: {} as never, maxAgeSeconds: 86_400, shareSeconds });
+  const input = { symbol: "AAPL", source: "auto" as const };
+  it("gives a price while the latest block is up to two minutes old, and none after that", async () => {
+    one.behind = two.behind = 115;
+    expect((await reader().read(input)).data).toMatchObject({ price: { decimal: "100" } });
+    one.behind = two.behind = 122;
+    for (const source of ["auto", "chainlink", "hybrid"] as const)
+      await expect(reader().read({ ...input, source }), source).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", message: expect.stringContaining("more than 2 minutes old") });
+  });
+  it("answers the visitor with an error and no signature, and recovers by itself", async () => {
+    await open({ QUOTE_SHARE_SECONDS: "0" });
+    one.behind = two.behind = 3_600;
+    const { status, body } = await ask();
+    expect([status, (body as any).error.code, body.attestation]).toEqual([503, "UPSTREAM_UNAVAILABLE", undefined]);
+    one.behind = two.behind = 0;
+    expect((await ask()).status).toBe(200);
+  });
+  it("shares no reading for longer than its block is recent", async () => {
+    one.behind = two.behind = 117;
+    const shared = reader(30);
+    await shared.read(input);
+    const read = one.rounds() + two.rounds();
+    await shared.read(input);
+    expect(one.rounds() + two.rounds()).toBe(read);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
+    one.behind = two.behind = 0;
+    await shared.read(input);
+    expect(one.rounds() + two.rounds()).toBeGreaterThan(read);
+  });
+  it("is no reason to refuse while the other provider keeps up", async () => {
+    one.behind = 3_600;
+    expect((await reader().read(input)).data).toMatchObject({ price: { decimal: "100" } });
+  });
+});
+
+describe("a weekend", () => {
+  it("goes from Friday to Sunday, 20:00 in New York, in winter and in summer", () => {
+    const at = (iso: string) => isMarketWeekend(new Date(iso));
+    // New York is 5 hours behind in winter and 4 in summer.
+    expect([at("2026-12-19T00:59:59Z"), at("2026-12-19T01:00:00Z"), at("2026-12-20T12:00:00Z"), at("2026-12-21T00:59:59Z"), at("2026-12-21T01:00:00Z")]).toEqual([false, true, true, true, false]);
+    expect([at("2026-07-17T23:59:59Z"), at("2026-07-18T00:00:00Z"), at("2026-07-19T23:59:59Z"), at("2026-07-20T00:00:00Z")]).toEqual([false, true, true, false]);
+    // The clocks change in the middle of these two.
+    expect([at("2026-03-09T00:00:00Z"), at("2026-11-02T00:59:59Z"), at("2026-11-02T01:00:00Z")]).toEqual([false, true, false]);
+    for (const day of [21, 22, 23, 24, 25]) expect(at(`2026-12-${day}T15:00:00Z`)).toBe(false);
+  });
+  it("is said in the signed response, which cannot lose the warning, and the price is still fresh or stale by its age", async () => {
+    await open({ QUOTE_SHARE_SECONDS: "0" });
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-01-09T12:00:00Z") });
+    one.priceAge = 16 * 3600;
+    const { status, body } = await ask();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ maxAgeSeconds: 86_400, validation: { status: "passed_with_warnings", warnings: [{ code: "market_closed", field: "price", message: expect.stringContaining("closed for the weekend") }] } });
+    const check = (envelope: unknown) => checkAttestation(envelope, accounts.oracle.address);
+    expect((await check(body)).checks).toMatchObject({ payloadHash: true, consistency: true, signature: true, signer: true });
+    const without = { ...body, validation: { ...body.validation, status: "passed" as const, warnings: [] } };
+    expect(inconsistency(without)).toBeNull(); // it looks right, and only the signature shows what was taken out
+    expect((await check(without)).checks).toMatchObject({ payloadHash: false, signature: false });
+    const hybrid = (await (await fetch(`${api!.url}/v1/quote?symbol=AAPL&source=hybrid`)).json()) as CanonicalEnvelope;
+    expect(hybrid.validation.warnings.filter(({ code }) => code === "market_closed")).toHaveLength(1);
+    vi.setSystemTime(new Date("2027-01-12T15:00:00Z"));
+    expect((await ask()).body.validation).toMatchObject({ status: "passed", warnings: [] });
   });
 });
 
