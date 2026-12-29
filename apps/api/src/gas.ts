@@ -44,6 +44,13 @@ export class GasSender {
     this.#wallet = account.address;
   }
 
+  /** What the gas wallet holds, and what one settlement at the gas limit can cost at the present fee. */
+  async funds(gas: bigint): Promise<{ balance: bigint; each: bigint }> {
+    const { client } = this.chain;
+    const [balance, { maxFeePerGas }] = await Promise.all([rpc(client.getBalance({ address: this.#wallet })), rpc(client.estimateFeesPerGas())]);
+    return { balance, each: gas * maxFeePerGas };
+  }
+
   /** Signs, saves and sends. An authorization that is already under way is not sent under a second nonce. */
   submit(call: Submission): Promise<Hex> {
     const next = this.#turn.then(() => this.#submit(call));

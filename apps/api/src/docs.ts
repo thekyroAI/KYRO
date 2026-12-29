@@ -74,6 +74,7 @@ export function openApi(config: Config): Json {
           }),
           502: { description: "A source returned something unusable, or (PAYMENT_ERROR) the payment could not be completed yet: retry the same payment, do not sign another", content: content(ref("Error")) },
           ...errors,
+          ...(!free && config.single && { 503: { description: "A data source is unavailable, and no data is substituted. Or (PAYMENTS_PAUSED) the operator's limit is reached: do not sign a payment, and try again later", content: content(ref("Error")) } }),
         },
       },
     };
@@ -127,7 +128,16 @@ const inputs = (input: z.ZodType): string => {
   return Object.entries(properties).map(([name, { description }]) => `\`${name}\` (${required.includes(name) ? "required" : "optional"}): ${description}`).join("; ");
 };
 
+/** How to check a response that was paid for. It takes the keepers, or with a single operator, the chain alone. */
+const checkPaid = ({ single, env }: Config) => single
+  ? `If you paid, the signature alone proves nothing. This Kyro is run by one operator, without keepers, so \`release\` is missing. \`verifyDirectResponse\` in kyro-x402 checks the signature against the paid signer that you already trust, and looks up the payment to ${env.X402_PAY_TO} at your own provider of the chain. Give it your wallet and the price. Act only on \`valid\`. It cannot show that a payment got no second response: only this API keeps that record. If you paid and got null payment fields, it is not your response.`
+  : "If you paid, one signature proves nothing. The envelope has `release`: the signatures of the API, of the payment checker and of both keepers, and its entry in the public register. `verifyPaidResponse` in @kyro/core/register checks them against the list of operators in your own configuration, and looks up the payment at your own provider of the chain. Act only on `valid`. Without a connection to the chain the answer is `payment not verified`. If you paid and got null payment fields, it is not your response.";
+
 export function llmsTxt(config: Config): string {
+  // Where a client gets the functions that pay.
+  const [pay, copies] = config.single
+    ? ["kyro-x402", `This Kyro takes at most ${amountFromUnits(config.single.maxPrice, 6).decimal} USDG for one call, and ${amountFromUnits(config.single.dailyCap, 6).decimal} USDG from everyone together in 24 hours. When that is reached, or the operator pauses, the error is PAYMENTS_PAUSED: sign nothing, and try again later. Payments that were made before are still finished.`]
+    : ["@kyro/core/pay", "Both keepers have it as well, encrypted with your retrieval nonce, so `recoverResponse` gets it even if this API is gone."];
   const base = config.publicUrl;
   const free = isFree(config);
   return `# Kyro
@@ -166,7 +176,7 @@ ${ENDPOINTS.map((e) => `- ${e.method} ${base}${e.path} (MCP tool \`${e.tool}\`, 
 2. Its keccak256 must equal \`attestation.payloadHash\`.
 3. Recover the EIP-712 signer of KyroAttestation(bytes32 payloadHash,string endpoint,bytes32 nonce,bytes32 paymentTransactionHash,bytes32 paymentAuthorizationNonce,uint64 issuedAt,uint64 expiresAt) in domain ${domainText(config.chain.chainId)}. Times are in Unix seconds, and a null payment field is 32 zero bytes.
 4. If you did not pay, compare it with the signer of free responses that you already trust. Never take the expected signer from the envelope itself.
-5. If you paid, one signature proves nothing. The envelope has \`release\`: the signatures of the API, of the payment checker and of both keepers, and its entry in the public register. \`verifyPaidResponse\` in @kyro/core/register checks them against the list of operators in your own configuration, and looks up the payment at your own provider of the chain. Act only on \`valid\`. Without a connection to the chain the answer is \`payment not verified\`. If you paid and got null payment fields, it is not your response.
+5. ${checkPaid(config)}
 6. Check that \`endpoint\` and \`request\` are what you asked for, and that \`attestation.expiresAt\` has not passed. Reject nonces you have seen.
 7. \`isStale\` describes the moment the data was fetched. To judge it now, a source with \`role\` "data" is too old if its \`observedAt\` is null or \`observedAt + maxAgeSeconds\` has passed. Sources with \`role\` "lookup" do not count.
 8. A stock price from Chainlink can be hours old and not stale: the feed updates when the price moves by 0.5%, or after 24 hours, and not while US markets are closed. Read \`observedAt\`. On weekends \`validation.warnings\` has \`market_closed\`; holidays have no warning.
@@ -179,9 +189,9 @@ ${free ? "This API is free and takes no payments. Never sign or send one for it.
 
 Every paid request also needs a retrieval nonce: a random 32-byte secret of your own (0x and 64 lowercase hex digits), in the X-Kyro-Retrieval-Nonce header or \`_meta["kyro/retrieval-nonce"]\`. Make a new one for each payment and store both before you send them.
 
-The payment must commit to that secret and to this deployment, so that nobody else can use it. The 402 terms hold \`extra.kyro\` with \`api\`, \`deployment\` and \`epoch\`. The EIP-3009 nonce must be keccak256(abi.encode("KYRO payment/2", api, deployment, epoch, retrievalNonce)), with the types (string, string, string, string, bytes32). \`createKyroPayment\` in @kyro/core/pay does this.
+The payment must commit to that secret and to this deployment, so that nobody else can use it. The 402 terms hold \`extra.kyro\` with \`api\`, \`deployment\` and \`epoch\`. The EIP-3009 nonce must be keccak256(abi.encode("KYRO payment/2", api, deployment, epoch, retrievalNonce)), with the types (string, string, string, string, bytes32). \`createKyroPayment\` in ${pay} does this.
 
-With the standard x402 library, register \`kyroExactScheme(account, limits)\` from @kyro/core/pay instead of its own exact scheme: \`new x402Client().setSpendControls({ allowedAssets: [{ network: "eip155:${config.chain.chainId}", asset: "${config.chain.usdg}", maxAmountPerPayment: "50000" }] }).register("eip155:${config.chain.chainId}", kyroExactScheme(account, limits))\`. The library does not know USDG on this chain, so without the first call it refuses to pay. It makes the same payment and sends the secret inside it, as \`payload.retrievalNonce\`, so no other header is needed. Kyro takes the secret out before a facilitator sees the payment. The library's own exact scheme picks a random nonce, which cannot show who asks, so it is refused before it is submitted.
+With the standard x402 library, register \`kyroExactScheme(account, limits)\` from ${pay} instead of its own exact scheme: \`new x402Client().setSpendControls({ allowedAssets: [{ network: "eip155:${config.chain.chainId}", asset: "${config.chain.usdg}", maxAmountPerPayment: "50000" }] }).register("eip155:${config.chain.chainId}", kyroExactScheme(account, limits))\`. The library does not know USDG on this chain, so without the first call it refuses to pay. It makes the same payment and sends the secret inside it, as \`payload.retrievalNonce\`, so no other header is needed. Kyro takes the secret out before a facilitator sees the payment. The library's own exact scheme picks a random nonce, which cannot show who asks, so it is refused before it is submitted.
 
 If the reply is lost, or the error is PAYMENT_ERROR or PAYMENT_IN_PROGRESS, repeat the same request with the same payment and the same retrieval nonce. You get the same response, and the token accepts a payment only once. PAYMENT_HELD means that the payment waits for the operator.
 
@@ -194,6 +204,6 @@ Every error about a request with a payment holds \`payment\`: \`status\`, \`auth
 
 Only a request that proves to come from the payer (the same request, payment and retrieval nonce) gets the details of a payment on record. Others get \`may_be_charged\`. Keep a payment and its retrieval nonce until you have the response or the status is \`never_charged_final\`.
 
-An authorization is tied to the request it was first sent with, even if that failed. A signed response can be fetched again for 30 days. Both keepers have it as well, encrypted with your retrieval nonce, so \`recoverResponse\` gets it even if this API is gone. After its \`expiresAt\` it is authentic, but too old to act on. If a paid response could not be signed, it is kept for 30 days for you to collect; after that the operator owes you a refund, which is sent by hand.
+An authorization is tied to the request it was first sent with, even if that failed. A signed response can be fetched again for 30 days. ${copies} After its \`expiresAt\` it is authentic, but too old to act on. If a paid response could not be signed, it is kept for 30 days for you to collect; after that the operator owes you a refund, which is sent by hand.
 `}`;
 }

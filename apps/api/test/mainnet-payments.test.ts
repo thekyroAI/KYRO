@@ -133,7 +133,7 @@ describe("what is not a payment on Robinhood Chain", () => {
     for (const change of [{ NODE_ENV: undefined }, { NODE_ENV: "development" }, { RPC_URL: "https://node.example.com" }, { RPC_URL: "http://10.0.0.5:8545" }, { RPC_URL: "http://127.0.0.1.example.com" }, { RPC_URL: undefined }, { RPC_URL_SECOND: "https://node.example.com" },
       { X402_FACILITATOR_PRIVATE_KEY: undefined, X402_FACILITATOR_URL: "https://facilitator.example.com" }]) expect(refusal(change, local, loose)).toMatch(/NODE_ENV: must be set to production/);
     // Nothing outside the tests may use it.
-    for (const file of ["main.ts", "cli/checkpoint.ts", "cli/refunds.ts", "cli/witness.ts", "cli/operator.ts", "cli/check-live.ts"]) expect(readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")).not.toContain("localChain");
+    for (const file of ["main.ts", "cli/checkpoint.ts", "cli/refunds.ts", "cli/single-refunds.ts", "cli/witness.ts", "cli/operator.ts", "cli/check-live.ts"]) expect(readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")).not.toContain("localChain");
   });
 });
 
@@ -237,6 +237,29 @@ describe.skipIf(!HAS_CLUSTERS)("the API as a program", () => {
     } finally {
       await api.stop();
     }
+  }, 60_000);
+
+  it("listens with a single operator, without a witness and keepers, and offers no payment before the chain gives real answers", async () => {
+    serves = 4663;
+    const single = { X402_MODE: "single-operator", CLIENT_IP_HEADER: "x-real-ip", X402_FACILITATOR_URL: undefined, X402_FACILITATOR_TOKEN: undefined, X402_FACILITATOR_PRIVATE_KEY: secret("6"),
+      WITNESS_DATABASE_URL: undefined, OPERATOR_LIST: undefined, HISTORY_SIGNER_URL: undefined, CHECKER_URL: undefined, CHECKER_TOKEN: undefined, KEEPER_URLS: undefined };
+    const api = await run({ ...complete, ...single });
+    const headers = { "x-real-ip": "203.0.113.7" };
+    try {
+      expect(api.output()).not.toMatch(/Invalid|Refused/);
+      expect(api).toMatchObject({ answered: true, code: undefined });
+      const call = await fetch(`${api.url}/v1/wallet/state?address=${VAULT}`, { headers });
+      expect(call.status).toBe(503);
+      expect(call.headers.get("payment-required")).toBeNull();
+      expect(await (await fetch(`${api.url}/v1/oracle/info`, { headers })).json()).toMatchObject({ payments: { enforced: true, mode: "single-operator", facilitator: "self-hosted" } });
+      expect(api.output()).toMatch(/there is no witness and there are no keepers/);
+      expect(api.output()).not.toContain(secret("6").slice(2));
+    } finally {
+      await api.stop();
+    }
+    const without = await run({ ...complete, ...single, X402_MODE: undefined });
+    expect(without).toMatchObject({ answered: false, code: 1 });
+    expect(without.output()).toMatch(/KEEPER_URLS: required/);
   }, 60_000);
 
   it.each<[string, Settings, RegExp]>([

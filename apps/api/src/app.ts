@@ -188,6 +188,7 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
     if (status >= 500) request.log[status === 500 ? "error" : "warn"]({ err: error }, "request failed");
     if (status === 429 && !reply.hasHeader("retry-after")) reply.header("Retry-After", "60");
     const { code } = (body as ErrorBody).error;
+    if (code === "PAYMENTS_PAUSED") reply.header("Retry-After", "600");
     if (code === "PAYMENT_IN_PROGRESS" || code === "PAYMENT_ERROR") reply.header("Retry-After", "2");
     return reply.status(status).header("Cache-Control", "no-store").send({ ...body, requestId: request.id });
   });
@@ -229,10 +230,10 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
       within(service.chain.assertChain().then(() => service.chain.client.getBlockNumber())).then((block) => ({ status: "ok", blockNumber: block.toString() }), () => ({ status: "unavailable", blockNumber: null }))
         // Without addresses. With one of the two down, all still works, and somebody should know.
         .then((state) => ({ ...state, ...(service.chain.failover && { providers: service.chain.failover.status() }) })),
-      service.payments.enforced ? within(service.payments.ready().then(() => service.payments.decider.identity())).then(() => "ready", () => "unavailable") : "disabled",
+      service.payments.enforced ? within(service.payments.ready().then(() => service.payments.decider.identity()).then(() => service.payments.pausedFor())).then((why) => (why === null ? "ready" : "paused"), () => "unavailable") : "disabled",
     ]);
     // Documents can still be normalized and verified without the RPC, so only the database decides the status code.
-    const status = database !== "ok" ? "unavailable" : rpcStatus.status !== "ok" || payments === "unavailable" ? "degraded" : "ok";
+    const status = database !== "ok" ? "unavailable" : rpcStatus.status !== "ok" || ["unavailable", "paused"].includes(payments) ? "degraded" : "ok";
     return reply.status(database === "ok" ? 200 : 503).send({ status, database, rpc: rpcStatus, payments });
   });
   const spec = openApi(config);

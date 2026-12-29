@@ -1,5 +1,6 @@
 import { type ChainConfig, type EndpointPath, ROBINHOOD_CHAIN_ID, addressOfOther, chainName, profileOf, serverOfOther } from "@kyro/core";
-import { type Address, type Hex, getAddress, isAddress } from "viem";
+import { type Address, type Hex, getAddress, isAddress, isAddressEqual, parseEther } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { type SharedRange, parseSharedRanges } from "./callers.js";
 import { databaseProblem } from "./db/tls.js";
@@ -112,6 +113,12 @@ const schema = z.object({
   X402_ASSET_NAME: withDefault(z.string(), "Global Dollar"),
   X402_ASSET_VERSION: withDefault(z.string(), "1"),
   X402_CONFIRMATIONS: withDefault(int(1, 10_000), 10),
+  // `single-operator` is a small launch without the witness and the keepers, and within the limits below: see docs/SINGLE-OPERATOR.md.
+  X402_MODE: withDefault(z.enum(["full", "single-operator"]), "full"),
+  X402_PAUSED: withDefault(flag, "false"),
+  X402_MAX_PRICE: withDefault(usdg, "0.02"),
+  X402_DAILY_CAP: withDefault(usdg, "5"),
+  X402_MIN_GAS_ETH: withDefault(z.string().regex(/^\d{1,3}(\.\d{1,18})?$/, "must be an amount of ETH"), "0.0005"),
   PRICE_NORMALIZE: withDefault(usdg, "0.01"),
   PRICE_QUOTE: withDefault(usdg, "0.005"),
   PRICE_DEX: withDefault(usdg, "0.005"),
@@ -142,9 +149,28 @@ export interface Config {
   prices: Record<EndpointPath, bigint>;
   corsOrigins: string[];
   publicUrl: string;
+  /** Set if one operator takes payments alone. Then every one of these limits applies. */
+  single: SingleOperator | null;
   /** Answers only what comes straight from this machine: see `isForwarded`. */
   localOnly?: boolean;
 }
+
+export interface SingleOperator {
+  /** No new payment is taken. Those on record are still finished and collected. */
+  paused: boolean;
+  /** In USDG units. */
+  maxPrice: bigint;
+  /** In USDG units, for any 24 hours. */
+  dailyCap: bigint;
+  /** In wei. */
+  minGas: bigint;
+}
+/** What no setting can raise: more than this takes the witness, the keepers and a look at the code. */
+export const [MAX_PRICE_CEILING, DAILY_CAP_CEILING, MIN_GAS_FLOOR] = ["0.05", "25", "0.0001"] as const;
+/** What calls cost in this mode if nothing else is set. Each covers the fee of its own settlement. */
+const SINGLE_PRICES = { PRICE_NORMALIZE: "0.01", PRICE_QUOTE: "0.01", PRICE_DEX: "0.02", PRICE_WALLET: "0.01", PRICE_TX: "0.01" };
+/** What belongs to the full design. Half of it would look like protection, and be none. */
+const FULL_ONLY = ["WITNESS_DATABASE_URL", "KEEPER_URLS", "CHECKER_URL", "CHECKER_TOKEN", "OPERATOR_LIST", "HISTORY_PRIVATE_KEY", "HISTORY_SIGNER_URL", "HISTORY_SIGNER_TOKEN"] as const;
 
 const sameServer = (a: string, b: string) => URL.canParse(a) && URL.canParse(b) && new URL(a).host === new URL(b).host;
 /** Two names under one domain are most likely one company. That two companies share nothing, nobody can check here. */
@@ -174,6 +200,24 @@ function withProfile(source: Record<string, string | undefined>): Record<string,
     EQUITY_LISTINGS: JSON.stringify(known.equities),
   };
   return { ...source, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [name, source[name] || (value ?? undefined)])) };
+}
+
+/** What payments without a witness and keepers need, besides all that payments need anyway. */
+function singleProblems(env: Env, strict: boolean): string[] {
+  const problems: string[] = [];
+  for (const name of FULL_ONLY) if (env[name]) problems.push(`${name}: must be empty with X402_MODE=single-operator, which has no witness and no keepers`);
+  if (env.X402_FACILITATOR_URL || env.X402_FACILITATOR_TOKEN) problems.push("X402_FACILITATOR_URL and X402_FACILITATOR_TOKEN: must be empty with X402_MODE=single-operator. It settles with a gas wallet of its own, X402_FACILITATOR_PRIVATE_KEY");
+  if (toUnits(env.X402_MAX_PRICE) > toUnits(MAX_PRICE_CEILING)) problems.push(`X402_MAX_PRICE: cannot be over ${MAX_PRICE_CEILING} USDG with X402_MODE=single-operator`);
+  for (const name of ["PRICE_NORMALIZE", "PRICE_QUOTE", "PRICE_DEX", "PRICE_WALLET", "PRICE_TX"] as const) if (toUnits(env[name]) > toUnits(env.X402_MAX_PRICE)) problems.push(`${name}: is over X402_MAX_PRICE`);
+  if (toUnits(env.X402_DAILY_CAP) > toUnits(DAILY_CAP_CEILING)) problems.push(`X402_DAILY_CAP: cannot be over ${DAILY_CAP_CEILING} USDG with X402_MODE=single-operator`);
+  if (toUnits(env.X402_DAILY_CAP) < toUnits(env.X402_MAX_PRICE)) problems.push("X402_DAILY_CAP: must be at least X402_MAX_PRICE. To stop payments, set X402_PAUSED=true");
+  if (parseEther(env.X402_MIN_GAS_ETH) < parseEther(MIN_GAS_FLOOR)) problems.push(`X402_MIN_GAS_ETH: must be at least ${MIN_GAS_FLOOR}`);
+  // The other wallets have their keys on this server, so what they hold can be lost with it.
+  for (const name of ["X402_FACILITATOR_PRIVATE_KEY", "ORACLE_PRIVATE_KEY", "FREE_SIGNER_PRIVATE_KEY", "CHECKPOINT_PRIVATE_KEY"] as const)
+    if (env[name] && env.X402_PAY_TO && isAddressEqual(privateKeyToAccount(env[name]).address, env.X402_PAY_TO)) problems.push(`X402_PAY_TO: must not be the wallet of ${name}, whose key is on this server`);
+  if (env.ORACLE_PRIVATE_KEY && [env.FREE_SIGNER_PRIVATE_KEY, env.X402_FACILITATOR_PRIVATE_KEY].some((key) => key?.toLowerCase() === env.ORACLE_PRIVATE_KEY?.toLowerCase())) problems.push("ORACLE_PRIVATE_KEY: must be a key of its own");
+  if (strict && !env.DATABASE_URL.startsWith("postgres")) problems.push("DATABASE_URL: must be Postgres in production when payments are on");
+  return problems;
 }
 
 /** Settings that belong to another public chain than the one of CHAIN_ID. */
@@ -215,7 +259,7 @@ export interface LoadOptions {
 
 /** Reads and checks the environment. Error messages name variables but never print their values. */
 export function loadConfig(source: Record<string, string | undefined>, { localChain = false, serves }: LoadOptions = {}): Config {
-  const given = withProfile(source);
+  const given: Record<string, string | undefined> = { ...(source.X402_MODE === "single-operator" && SINGLE_PRICES), ...Object.fromEntries(Object.entries(withProfile(source)).filter(([, value]) => value)) };
   const parsed = schema.safeParse(given);
   if (!parsed.success) {
     // Only what no chain but this one can say has neither a default nor the right to be missing.
@@ -260,7 +304,7 @@ export function loadConfig(source: Record<string, string | undefined>, { localCh
     if (sameServer(env.RPC_URL, env.RPC_URL_FALLBACK) || (strict && provider(env.RPC_URL) === provider(env.RPC_URL_FALLBACK))) problems.push("RPC_URL_FALLBACK: must be another provider than RPC_URL, because it answers when that one does not");
   }
   // A wrong guess shows only once strangers have used up each other's limit, so there is none.
-  if (servesMainnet && env.NODE_ENV === "production" && !env.X402_ENFORCE && !source.TRUST_PROXY_HOPS && !env.CLIENT_IP_HEADER)
+  if (servesMainnet && env.NODE_ENV === "production" && (!env.X402_ENFORCE || env.X402_MODE === "single-operator") && !source.TRUST_PROXY_HOPS && !env.CLIENT_IP_HEADER)
     problems.push(`CLIENT_IP_HEADER or TRUST_PROXY_HOPS: set one on ${chainName(ROBINHOOD_CHAIN_ID)}, so that each visitor gets a limit of their own. On Railway, CLIENT_IP_HEADER=x-real-ip. Without any proxy, TRUST_PROXY_HOPS=0`);
   if (env.CLIENT_IP_HEADER && env.TRUST_PROXY_HOPS > 0) problems.push("CLIENT_IP_HEADER and TRUST_PROXY_HOPS: set only one, because they answer the same question");
   if (env.CHAIN_ID === ROBINHOOD_CHAIN_ID)
@@ -284,6 +328,9 @@ export function loadConfig(source: Record<string, string | undefined>, { localCh
     if (!env.X402_FACILITATOR_URL === !env.X402_FACILITATOR_PRIVATE_KEY)
       problems.push("X402_FACILITATOR_URL or X402_FACILITATOR_PRIVATE_KEY: set exactly one when X402_ENFORCE=true");
   }
+  const isSingle = env.X402_ENFORCE && env.X402_MODE === "single-operator";
+  if (isSingle) problems.push(...singleProblems(env, strict));
+  else if (env.X402_ENFORCE && env.X402_PAUSED) problems.push("X402_PAUSED: only for X402_MODE=single-operator");
   if (env.X402_ENFORCE && env.WITNESS_DATABASE_URL && !env.OPERATOR_LIST) problems.push("OPERATOR_LIST: required with WITNESS_DATABASE_URL, because the witness cannot check who its operators are");
   if (env.X402_ENFORCE && env.WITNESS_DATABASE_URL && !env.HISTORY_PRIVATE_KEY === !env.HISTORY_SIGNER_URL) problems.push("HISTORY_SIGNER_URL or HISTORY_PRIVATE_KEY: set exactly one with WITNESS_DATABASE_URL");
   if (env.X402_ENFORCE && env.WITNESS_DATABASE_URL && !(env.CHECKER_URL && env.CHECKER_TOKEN)) problems.push("CHECKER_URL and CHECKER_TOKEN: required with WITNESS_DATABASE_URL, because the API cannot decide anything alone");
@@ -317,9 +364,9 @@ export function loadConfig(source: Record<string, string | undefined>, { localCh
     } else if (!env.ORACLE_PRIVATE_KEY) problems.push("ORACLE_PRIVATE_KEY: required in production");
     if (env.X402_ENFORCE && !env.FREE_SIGNER_PRIVATE_KEY) problems.push("FREE_SIGNER_PRIVATE_KEY: required in production when X402_ENFORCE=true");
     if (env.CHECKER_URL && !env.CHECKER_URL.startsWith("https://")) problems.push("CHECKER_URL: an https URL is required in production");
-    if (env.X402_ENFORCE && !env.KEEPER_URLS) problems.push("KEEPER_URLS: required in production when X402_ENFORCE=true, because no paid response counts without both keepers");
+    if (env.X402_ENFORCE && !isSingle && !env.KEEPER_URLS) problems.push("KEEPER_URLS: required in production when X402_ENFORCE=true, because no paid response counts without both keepers");
     if (env.KEEPER_URLS?.some((url) => !url.startsWith("https://"))) problems.push("KEEPER_URLS: https URLs are required in production");
-    if (env.X402_ENFORCE && !env.WITNESS_DATABASE_URL) problems.push("WITNESS_DATABASE_URL: required in production when X402_ENFORCE=true");
+    if (env.X402_ENFORCE && !isSingle && !env.WITNESS_DATABASE_URL) problems.push("WITNESS_DATABASE_URL: required in production when X402_ENFORCE=true");
     if (env.WITNESS_DATABASE_URL && !env.DATABASE_URL.startsWith("postgres")) problems.push("DATABASE_URL: must be Postgres in production when payments are on");
     if (env.WITNESS_DATABASE_URL && sameServer(env.WITNESS_DATABASE_URL, env.DATABASE_URL)) problems.push("WITNESS_DATABASE_URL: must not be on the same server as DATABASE_URL, or one failure affects both");
     if (env.HISTORY_PRIVATE_KEY) problems.push("HISTORY_PRIVATE_KEY: refused in production. The key has to stay in a service of its own: use HISTORY_SIGNER_URL");
@@ -332,6 +379,7 @@ export function loadConfig(source: Record<string, string | undefined>, { localCh
     env,
     corsOrigins,
     localOnly,
+    single: isSingle ? { paused: env.X402_PAUSED, maxPrice: toUnits(env.X402_MAX_PRICE), dailyCap: toUnits(env.X402_DAILY_CAP), minGas: parseEther(env.X402_MIN_GAS_ETH) } : null,
     publicUrl: env.PUBLIC_API_URL ?? `http://localhost:${env.PORT}`,
     prices: {
       "/v1/normalize": toUnits(env.PRICE_NORMALIZE),

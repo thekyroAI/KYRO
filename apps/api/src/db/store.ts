@@ -256,6 +256,17 @@ export class Store {
     return { count: open?.n ?? 0, units: BigInt(open?.units ?? 0) };
   }
 
+  /**
+   * What payments first seen since then have brought in or still can, in USDG units. One that a finalized block showed to
+   * be impossible does not count. Several requests may each see the payment of the other and give up, but never overlook it.
+   */
+  async takenSince(since: number): Promise<bigint> {
+    const { payments } = this.t;
+    const [taken] = await this.db.select({ units: sql<string | null>`cast(sum(cast(coalesce(${payments.paidUnits}, ${payments.amountUnits}) as numeric)) as text)` })
+      .from(payments).where(and(gt(payments.createdAt, since), ne(payments.status, "void")));
+    return BigInt(taken?.units ?? 0);
+  }
+
   /** Forgets a claim that was refused before any facilitator saw it. */
   async withdrawClaim(id: string, lease: string): Promise<void> {
     const { payments } = this.t;
@@ -588,6 +599,12 @@ export class Store {
   }
 
   /** The chain does not show the refund that this payment's record claims. */
+  /** Which of these transfers to payers already count as somebody's refund. */
+  async knownRefunds(transactionHash: string): Promise<Set<number | null>> {
+    const { payments } = this.t;
+    return new Set((await this.db.select({ index: payments.refundLogIndex }).from(payments).where(eq(payments.refundTransactionHash, transactionHash))).map(({ index }) => index));
+  }
+
   async recordNotRefunded(id: string): Promise<void> {
     await this.#move(this.db, id, ["refunded"], { status: "refund_due", refundTransactionHash: null, refundLogIndex: null });
   }

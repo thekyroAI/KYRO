@@ -54,6 +54,13 @@ const MAX_VALIDITY_SECONDS = 900;
 const LOG_WINDOW = 9_000n;
 /** How far back to look for a payment that was taken before Kyro first saw it. About 3.5 hours at 0.12 seconds a block. */
 const MAX_LOOKBACK = 12n * LOG_WINDOW;
+/** The daily limit covers any time of this length, and not a day of the calendar. */
+const CAP_WINDOW_MS = 24 * 3_600_000;
+/** With money for fewer settlements than this at the present fee, a single operator takes no new payment. */
+const GAS_RESERVE = 10n;
+/** How long an answer about the gas wallet is good for. The reserve is far larger than what is spent in that time. */
+const GAS_CHECK_MS = 5_000;
+const HOLD_ON = "Do not sign a payment now, and try again later";
 /** How many payments one payer can have open without holding enough USDG for all of them. */
 const MAX_UNCOVERED = 10;
 
@@ -114,6 +121,10 @@ export class PaymentGate {
   /** Set if Kyro settles with its own gas wallet. */
   readonly #sender: GasSender | null;
   #ready: Promise<void> | null = null;
+  #gasSeen = 0;
+  #lastPause: string | null = null;
+  /** The package with the functions that pay. */
+  readonly #client: string;
 
   constructor(
     readonly config: Config,
@@ -129,6 +140,7 @@ export class PaymentGate {
     this.#payTo = env.X402_PAY_TO as Address;
     const token = env.X402_FACILITATOR_TOKEN;
     this.enforced = env.X402_ENFORCE;
+    this.#client = config.single ? "kyro-x402" : "@kyro/core/pay";
     const own = this.enforced && env.X402_FACILITATOR_PRIVATE_KEY ? selfHostedFacilitator(config, env.X402_FACILITATOR_PRIVATE_KEY, chain, store, log) : null;
     this.#sender = own?.sender ?? null;
     const client = own
@@ -174,6 +186,7 @@ export class PaymentGate {
         this.#finalized(),
       ]),
     );
+    if (this.config.single) await this.#assertSearchable();
     if (actual !== expected) throw new KyroError("PAYMENT_ERROR", "USDG signing domain does not match X402_ASSET_NAME and X402_ASSET_VERSION");
     try {
       await this.#server.initialize();
@@ -181,6 +194,51 @@ export class PaymentGate {
     } catch (error) {
       throw new KyroError("UPSTREAM_UNAVAILABLE", `The x402 facilitator is unreachable or does not support exact payments on ${this.network}`, { cause: error });
     }
+  }
+
+  /** Some providers search only a few blocks for events. On one of those, a payment would be taken and never be found. */
+  async #assertSearchable(): Promise<void> {
+    const head = await rpc(this.chain.client.getBlockNumber({ cacheTime: 0 }));
+    const fromBlock = head >= LOG_WINDOW ? head - LOG_WINDOW + 1n : 0n;
+    try {
+      await rpc(this.chain.client.getContractEvents({ address: this.config.chain.usdg, abi: usdgAbi, eventName: "AuthorizationUsed", args: { authorizer: this.#payTo, nonce: zeroHash }, fromBlock, toBlock: head }));
+    } catch (cause) {
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The provider of the chain does not search ${LOG_WINDOW} blocks for events, so payments could not be confirmed`, { cause });
+    }
+  }
+
+  /**
+   * The limits of a single operator. Throws unless a new payment of this size may be taken now. What is on record already
+   * never comes through here, so it is finished and collected whatever the limits say.
+   */
+  async assertOpen(units: bigint): Promise<void> {
+    const { single, env } = this.config;
+    if (!single) return;
+    if (single.paused) throw new KyroError("PAYMENTS_PAUSED", `The operator has paused new payments. ${HOLD_ON}`);
+    if (units > single.maxPrice) throw new KyroError("PAYMENTS_PAUSED", `This call costs more than the operator allows for one payment. ${HOLD_ON}`);
+    if ((await this.store.takenSince(Date.now() - CAP_WINDOW_MS)) + units > single.dailyCap) throw this.#overCap();
+    if (Date.now() - this.#gasSeen < GAS_CHECK_MS) return;
+    const { balance, each } = await (this.#sender as GasSender).funds(BigInt(env.X402_MAX_SETTLEMENT_GAS));
+    if (balance < single.minGas || balance < each * GAS_RESERVE) throw new KyroError("PAYMENTS_PAUSED", `New payments are paused, because the wallet that submits them is low on ETH. ${HOLD_ON}`);
+    this.#gasSeen = Date.now();
+  }
+  #overCap = () => new KyroError("PAYMENTS_PAUSED", `The limit for all payments in 24 hours is reached. ${HOLD_ON}`);
+
+  /** Why not even the cheapest call can be paid for now. Null if it can. */
+  async pausedFor(): Promise<string | null> {
+    const cheapest = Object.values(this.config.prices).reduce((a, b) => (a < b ? a : b));
+    return this.assertOpen(cheapest).then(() => null, (error: unknown) => {
+      if (error instanceof KyroError && error.code === "PAYMENTS_PAUSED") return error.message;
+      throw error;
+    });
+  }
+
+  /** Tells the operator, once each time, that new payments stopped or go on. */
+  async watchLimits(): Promise<void> {
+    if (!this.config.single) return;
+    const why = await this.pausedFor();
+    if (why !== this.#lastPause) this.log[why ? "error" : "warn"]({ why }, why ? "new payments are paused" : "new payments are taken again");
+    this.#lastPause = why;
   }
 
   /** What a payment has to name to be taken here. */
@@ -207,6 +265,7 @@ export class PaymentGate {
   async #demand(input: Pick<PaidRequest, "units" | "url" | "description">, error: string): Promise<PaymentRequiredError> {
     await this.ready();
     await this.keepers?.ready();
+    await this.assertOpen(input.units);
     const accepts = await this.#requirements(input.units, this.#payTo);
     return new PaymentRequiredError(
       await this.#server.createPaymentRequiredResponse(accepts, { url: input.url, description: input.description, mimeType: "application/json" }, error),
@@ -239,7 +298,7 @@ export class PaymentGate {
   async open(input: PaidRequest): Promise<HeldPayment | null> {
     if (input.payment === undefined) {
       if (input.units === 0n) return null;
-      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createKyroPayment in @kyro/core/pay does this, and kyroExactScheme does it for the x402 library; see ${this.config.publicUrl}/llms.txt`);
+      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createKyroPayment in ${this.#client} does this, and kyroExactScheme does it for the x402 library; see ${this.config.publicUrl}/llms.txt`);
     }
     if (!this.enforced && !input.onlyRecorded && !(await this.store.findPayment({ authorizationKey: this.#identify(input.payment)?.key ?? "" }))) return null;
     const payload = input.payment as PaymentPayload;
@@ -254,7 +313,7 @@ export class PaymentGate {
     }
     const { retrievalNonce } = input;
     if (retrievalNonce === undefined || !hash32.test(retrievalNonce) || retrievalNonce === zeroHash || retrievalNonce === nonce)
-      throw new KyroError("INVALID_REQUEST", "A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce), once. The exact scheme of the x402 library sends none: register kyroExactScheme from @kyro/core/pay instead");
+      throw new KyroError("INVALID_REQUEST", `A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce), once. The exact scheme of the x402 library sends none: register kyroExactScheme from ${this.#client} instead`);
 
     const authorizationKey = this.#key(payer, nonce);
     const signatureHash = hashSignature(signature);
@@ -288,6 +347,8 @@ export class PaymentGate {
       const [head, balance, spent] = await Promise.all([rpc(this.chain.client.getBlockNumber({ cacheTime: 0 })), this.#balance(payer), this.#isSpent({ asset: this.config.chain.usdg, payer, authorizationNonce: nonce })]);
       if (!spent && authorization.validBefore <= BigInt(Math.floor(Date.now() / 1000))) throw await refuse("The authorization has expired");
       if (!spent && balance < authorization.value) throw await refuse("The payer does not hold enough USDG");
+      // One that was taken already is not a new one, whatever the limits are now.
+      if (!spent) await this.assertOpen(input.units);
       const from = spent ? await this.#spentIn(payer, nonce, head) : head;
       if (from === null) throw new KyroError("PAYMENT_HELD", `This payment was used or cancelled too long ago to be served now. Ask the operator to look into authorization nonce ${nonce}`);
       const created = await this.store.claimPayment(
@@ -305,6 +366,16 @@ export class PaymentGate {
         if (open.count > MAX_UNCOVERED && open.units > balance) {
           await this.store.withdrawClaim(created.id, lease);
           throw await refuse("Too many payments by this payer are still open for the USDG it holds");
+        }
+        // Again, now that it counts itself, because others may have arrived at the same moment.
+        const { single } = this.config;
+        const over = single ? await this.store.takenSince(Date.now() - CAP_WINDOW_MS).then((taken) => taken > single.dailyCap, async (error) => {
+          await this.store.withdrawClaim(created.id, lease);
+          throw error;
+        }) : false;
+        if (over) {
+          await this.store.withdrawClaim(created.id, lease);
+          throw this.#overCap();
         }
       }
       if (created) return this.#admitted(this.#hold(created, payload, lease), false, true);
