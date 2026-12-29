@@ -1,6 +1,6 @@
 # Payments with a single operator
 
-`X402_MODE=single-operator` lets one person take small x402 payments on Robinhood Chain without the witness and the two keepers of the full design. It is for a capped launch. Everything else about payments stays as strict as in the full design, and hard limits bound what can go wrong.
+`X402_MODE=single-operator` is off unless it is set: without it, `X402_MODE` is `full`. It lets one person take small x402 payments on Robinhood Chain without the witness and the two keepers of the full design. It is for a capped launch. Everything else about payments stays as strict as in the full design, and hard limits bound what can go wrong.
 
 ## What is given up
 
@@ -27,7 +27,30 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `X402_MIN_GAS_ETH` | 0.0005, at least 0.0001 | New payments stop below this, and below ten settlements at the present fee |
 | `X402_PAUSED` | `false` | `true` stops new payments. Those on record are still finished |
 
+Remove `RPC_URL_FALLBACK`, which a free API needs and a paid one refuses. Keep `NODE_ENV=production`, `CHAIN_ID=4663`, `PUBLIC_API_URL` and `CORS_ORIGINS` as they are.
+
 Prices are 0.01 USDG, and 0.02 for `/v1/dex/liquidity`, unless `PRICE_…` says otherwise. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
+
+### Contracts and checkpoints
+
+Deploy them with [packages/contracts/README.md](../packages/contracts/README.md) and commit `packages/contracts/deployments/4663.json`. The API then reads `REGISTRY_ADDRESS`, `FEE_VAULT_ADDRESS` and `STAKING_ADDRESS` from it, unless they are set, and does not start if one of them holds no contract. `/v1/oracle/info` shows them under `contracts`, and the website links each one to Blockscout.
+
+| Setting | Value | |
+|---|---|---|
+| `CHECKPOINT_INTERVAL_SECONDS` | `3600` | Commits a Merkle root of receipts to `KyroRegistry` this often |
+| `CHECKPOINT_PRIVATE_KEY` | Empty, or a key that the owner authorized with `setSigner` | Without it, `ORACLE_PRIVATE_KEY` sends them |
+
+The wallet that sends checkpoints needs a little ETH. While it has none, each run is skipped with a warning, and `/v1/oracle/info` says `"hasGas": false` under `checkpoints`. Once it has some, the next run commits everything not yet anchored.
+
+### Quotes from Finnhub and Twelve Data
+
+`FINNHUB_API_KEY` and `TWELVE_DATA_API_KEY` go on the API service, never on the website. Each key alone turns its provider on: `source=finnhub`, `source=twelvedata` and `source=hybrid`, which compares it with the Chainlink price and adds `spreadBps`, `liquidityUsd` and `secUrl`. `/v1/oracle/info` lists the providers that are on under `sources.quotes`. For SEC documents, set `SEC_USER_AGENT` to a name and an email address, as the SEC asks.
+
+### All settings on Railway, by name
+
+API service: `NODE_ENV`, `CHAIN_ID`, `PUBLIC_API_URL`, `CORS_ORIGINS`, `CLIENT_IP_HEADER`, `DATABASE_URL`, `RPC_URL`, `X402_ENFORCE`, `X402_MODE`, `X402_PAY_TO`, `X402_FACILITATOR_PRIVATE_KEY`, `ORACLE_PRIVATE_KEY`, `FREE_SIGNER_PRIVATE_KEY`, `X402_DAILY_CAP`, `X402_MAX_PRICE`, `X402_MIN_GAS_ETH`, `X402_PAUSED`, `CHECKPOINT_INTERVAL_SECONDS`, and if you have them `FINNHUB_API_KEY`, `TWELVE_DATA_API_KEY`, `SEC_USER_AGENT`. Remove `RPC_URL_FALLBACK`.
+
+Website (Vercel): nothing new. `/api/*`, `/mcp` for machines, `/openapi.json`, `/llms.txt` and `/health` go to `NEXT_PUBLIC_API_URL`, or to `KYRO_API_REDIRECT_URL` if that is set.
 
 ### A provider that searches few blocks at once
 
