@@ -36,7 +36,6 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <div className="about">
               <div className="brand"><Logo /></div>
               <p>Signed data for AI agents.</p>
-              <p>Kyro is an independent project. It is not affiliated with Robinhood or Chainlink.{FREE && " Data comes from third-party sources and is provided as is, without warranty. Not financial advice."}</p>
               <SocialLinks />
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/verify">Verify a response</Link><Link href="/mcp">MCP server</Link></nav>

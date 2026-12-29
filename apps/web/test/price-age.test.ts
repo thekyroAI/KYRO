@@ -1,8 +1,6 @@
-import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { FEED_SCHEDULE, ageOf, priceAge } from "../lib/price-age";
 
-const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const quote = (data: object, warnings: { code: string; message: string; field: null }[] = []) => ({ endpoint: "/v1/quote", observedAt: "2026-12-28T14:42:30.000Z", data, validation: { status: "passed", checks: [], warnings } }) as unknown as Parameters<typeof priceAge>[0];
 
 it("says how old a price is, and never makes it younger than an hour or a day less", () => {
@@ -20,5 +18,3 @@ it("takes the time of the price, also from a response that names several sources
   expect(priceAge(quote({ provider: "chainlink" }, [{ code: "market_closed", message: "Closed", field: null }]))?.closed).toBe("Closed");
   expect(priceAge({ ...quote({}), endpoint: "/v1/wallet/state" })).toBeNull();
 });
-
-it("says in the footer that Kyro belongs to neither Robinhood nor Chainlink", () => expect(text("../app/layout.tsx")).toContain("It is not affiliated with Robinhood or Chainlink."));
