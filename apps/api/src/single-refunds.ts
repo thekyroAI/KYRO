@@ -2,6 +2,7 @@ import { type ChainContext, KyroError, matchPayment, rpc } from "@kyro/core";
 import { type Address, type Hex, encodeFunctionData, erc20Abi, isAddressEqual, parseEventLogs } from "viem";
 import type { Config } from "./config.js";
 import type { PaymentRow, RefundRow, Store } from "./db/store.js";
+import { allTransfers } from "./events.js";
 import { type Fate, refundNonce } from "./refunds.js";
 
 /**
@@ -17,7 +18,9 @@ import { type Fate, refundNonce } from "./refunds.js";
  * the receiving wallet to this payer since the payment, and refuses if one of them is not accounted for.
  */
 
-const LOG_WINDOW = 9_000n;
+/** So few blocks, about 12 seconds, that the search for refunds is as good as up to date. */
+const CAUGHT_UP = 100n;
+
 const refuse = (message: string) => new KyroError("INVALID_REQUEST", message);
 const unitsOf = (payment: PaymentRow) => BigInt(payment.paidUnits ?? payment.amountUnits);
 
@@ -88,13 +91,15 @@ export class SingleRefunds {
   /** Transfers from the receiving wallet to this payer, of this amount, that count for no refund yet. */
   async #unaccounted(payment: PaymentRow, wallet: Address): Promise<Hex[]> {
     const { client } = this.chain;
-    const head = await rpc(client.getBlockNumber({ cacheTime: 0 }));
+    const headNow = () => rpc(client.getBlockNumber({ cacheTime: 0 }));
     const found: Hex[] = [];
-    for (let from = BigInt(payment.blockNumber ?? payment.claimedAtBlock); from <= head; from += LOG_WINDOW) {
-      const to = from + LOG_WINDOW - 1n;
-      for (const event of await rpc(client.getContractEvents({ address: payment.asset as Address, abi: erc20Abi, eventName: "Transfer", args: { from: wallet, to: payment.payer as Address }, fromBlock: from, toBlock: to < head ? to : head, strict: true })))
+    let [from, head] = [BigInt(payment.blockNumber ?? payment.claimedAtBlock), await headNow()];
+    // With some providers this takes many minutes, in which another owner can pay. So it goes on until it has caught up.
+    do {
+      for (const event of await allTransfers(client, { asset: payment.asset as Address, by: { from: wallet, to: payment.payer as Address }, fromBlock: from, toBlock: head }))
         if (event.args.value === unitsOf(payment) && !(await this.store.knownRefunds(event.transactionHash)).has(event.logIndex)) found.push(event.transactionHash);
-    }
+      [from, head] = [head + 1n, await headNow()];
+    } while (head - from >= CAUGHT_UP);
     return found;
   }
 

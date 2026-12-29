@@ -254,7 +254,9 @@ it("M10: a payment that Kyro first sees after it was taken needs the payer's sec
     // Beyond the blocks that are searched, it is refused at once and leaves nothing behind that is checked for ever.
     // Stands in for 108,000 more blocks: the search ends without having found the event.
     await submitDirectly(chain, old);
-    vi.spyOn(api.service.chain.client, "getContractEvents").mockResolvedValue([] as never);
+    const { client } = api.service.chain;
+    const ask = client.request;
+    vi.spyOn(client, "request").mockImplementation(((call: any) => (call.method === "eth_getLogs" ? Promise.resolve([]) : ask(call))) as never);
     expect((await send(api, old.headers)).body.error).toMatchObject({ code: "PAYMENT_HELD", message: expect.stringMatching(/too long ago/) });
     expect(await api.store.findPayment({ authorizationKey: old.key })).toBeNull();
   } finally {

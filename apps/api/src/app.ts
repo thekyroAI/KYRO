@@ -248,6 +248,7 @@ export async function buildApp(config: Config, store: Store, logStream?: { write
   app.addHook("onReady", async () => void maintain());
   app.addHook("onClose", async () => {
     clearInterval(maintenance);
+    service.payments.stop();
     await maintaining;
   });
   if (env.CHECKPOINT_INTERVAL_SECONDS > 0) {

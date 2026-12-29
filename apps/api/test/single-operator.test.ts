@@ -444,9 +444,12 @@ describe("the limits", () => {
 
   it("offer nothing with a provider that cannot find a payment again", async () => {
     const one = await start();
-    vi.spyOn(one.service.chain.client, "getContractEvents").mockRejectedValue(new Error("eth_getLogs is limited to a 10 block range"));
+    const { client } = one.service.chain;
+    const ask = client.request;
+    // Then 9,000 blocks would take 9,000 requests. One that takes 10 blocks is fine: see provider-limits.test.ts.
+    vi.spyOn(client, "request").mockImplementation(((call: any) => (call.method !== "eth_getLogs" || call.params[0].fromBlock === call.params[0].toBlock ? ask(call) : Promise.reject(new Error("eth_getLogs is limited to a 1 block range")))) as never);
     const refused = await fetch(one.url + path());
-    expect([refused.status, ((await refused.json()) as any).error.message]).toEqual([503, expect.stringMatching(/does not search 9000 blocks/)]);
+    expect([refused.status, ((await refused.json()) as any).error.message]).toEqual([503, expect.stringMatching(/cannot search 9000 blocks/)]);
     expect(((await (await fetch(`${one.url}/health`)).json()) as any).payments).toBe("unavailable");
   });
 });

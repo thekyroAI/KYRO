@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { type ChainContext, KyroError, type EndpointPath, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@kyro/core";
+import { type ChainContext, KyroError, type EndpointPath, LOG_WINDOW, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@kyro/core";
 import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import { type PaymentPayload, type PaymentRequired, type PaymentRequirements, SettleError } from "@x402/core/types";
 import { ExactEvmScheme as ExactServerScheme } from "@x402/evm/exact/server";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import { usdgAbi } from "./contracts.js";
 import { LEASE_MS, type PaymentRow, type Store, type Transfer } from "./db/store.js";
+import { assertSearchable, findAuthorization } from "./events.js";
 import { selfHostedFacilitator } from "./facilitator.js";
 import type { GasSender } from "./gas.js";
 import type { PaymentState } from "./payment-state.js";
@@ -51,9 +52,10 @@ const FACILITATOR_TIMEOUT_MS = 30_000;
 const CONFIRMATION_TIMEOUT_MS = 20_000;
 /** Longer authorizations are refused, so that the fate of every payment is known within this time. */
 const MAX_VALIDITY_SECONDS = 900;
-const LOG_WINDOW = 9_000n;
 /** How far back to look for a payment that was taken before Kyro first saw it. About 3.5 hours at 0.12 seconds a block. */
 const MAX_LOOKBACK = 12n * LOG_WINDOW;
+/** How long housekeeping searches for one payment. A provider that takes 10 blocks at once needs 5 minutes for 9,000. */
+const SEARCH_MS = 6 * 60_000;
 /** The daily limit covers any time of this length, and not a day of the calendar. */
 const CAP_WINDOW_MS = 24 * 3_600_000;
 /** With money for fewer settlements than this at the present fee, a single operator takes no new payment. */
@@ -123,6 +125,7 @@ export class PaymentGate {
   #ready: Promise<void> | null = null;
   #gasSeen = 0;
   #lastPause: string | null = null;
+  readonly #stopping = new AbortController();
   /** The package with the functions that pay. */
   readonly #client: string;
 
@@ -158,7 +161,13 @@ export class PaymentGate {
     this.#server = new x402ResourceServer(client).register(this.network, new ExactServerScheme());
   }
 
+  /** Ends searches that are under way. What they looked for stays open, and is looked for again. */
+  stop(): void {
+    this.#stopping.abort();
+  }
+
   async close(): Promise<void> {
+    this.stop();
     await this.#sender?.close();
     await this.decider.close();
   }
@@ -196,14 +205,13 @@ export class PaymentGate {
     }
   }
 
-  /** Some providers search only a few blocks for events. On one of those, a payment would be taken and never be found. */
+  /** With some providers, a payment would be taken and never be found. */
   async #assertSearchable(): Promise<void> {
-    const head = await rpc(this.chain.client.getBlockNumber({ cacheTime: 0 }));
-    const fromBlock = head >= LOG_WINDOW ? head - LOG_WINDOW + 1n : 0n;
     try {
-      await rpc(this.chain.client.getContractEvents({ address: this.config.chain.usdg, abi: usdgAbi, eventName: "AuthorizationUsed", args: { authorizer: this.#payTo, nonce: zeroHash }, fromBlock, toBlock: head }));
+      const { span, keepsState } = await assertSearchable(this.chain.client, this.config.chain.usdg, this.#payTo, { withinMs: CONFIRMATION_TIMEOUT_MS, signal: this.#stopping.signal });
+      if (span < LOG_WINDOW) this.log.warn({ blocksAtOnce: Number(span), keepsState }, `the provider of the chain searches ${span} blocks at once, so events are searched in parts${keepsState ? "" : ". It does not keep the state of old blocks either, so it can take minutes to find an interrupted payment"}`);
     } catch (cause) {
-      throw new KyroError("UPSTREAM_UNAVAILABLE", `The provider of the chain does not search ${LOG_WINDOW} blocks for events, so payments could not be confirmed`, { cause });
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The provider of the chain cannot search ${LOG_WINDOW} blocks for events, so payments could not be confirmed`, { cause });
     }
   }
 
@@ -505,14 +513,9 @@ export class PaymentGate {
 
   /** The block in which an authorization was used or cancelled before Kyro first saw it. Null if that is too long ago. */
   async #spentIn(authorizer: Address, nonce: Hex, head: bigint): Promise<bigint | null> {
-    const { client } = this.chain;
-    for (let to = head; to >= 0n && head - to < MAX_LOOKBACK; to -= LOG_WINDOW) {
-      const range = { address: this.config.chain.usdg, abi: usdgAbi, args: { authorizer, nonce }, fromBlock: to >= LOG_WINDOW ? to - LOG_WINDOW + 1n : 0n, toBlock: to } as const;
-      const [used, cancelled] = await rpc(Promise.all([client.getContractEvents({ ...range, eventName: "AuthorizationUsed" }), client.getContractEvents({ ...range, eventName: "AuthorizationCanceled" })]));
-      const event = used[0] ?? cancelled[0];
-      if (event) return event.blockNumber;
-    }
-    return null;
+    const from = head >= MAX_LOOKBACK ? head - MAX_LOOKBACK + 1n : 0n;
+    const event = await findAuthorization(this.chain.client, { asset: this.config.chain.usdg, authorizer, nonce, from, to: head, first: "newest", notBefore: true, withinMs: CONFIRMATION_TIMEOUT_MS, signal: this.#stopping.signal });
+    return event?.blockNumber ?? null;
   }
 
   /**
@@ -557,7 +560,7 @@ export class PaymentGate {
     // A response that was lost is marked as finished without a look at the chain.
     if (row.finalizedAt !== null && row.failureReason === null && row.transactionHash) return { status: "charged_final", transactionHash: row.transactionHash, retry };
     const finalized = await this.#finalized();
-    const outcome = await this.#observe(row, finalized);
+    const outcome = await this.#observe(row, { known: finalized, withinMs: STATE_TIMEOUT_MS });
     switch (outcome.status) {
       case "paid":
         return { status: BigInt(outcome.blockNumber) <= finalized.number ? "charged_final" : "charged_not_final", transactionHash: outcome.transactionHash, retry };
@@ -667,7 +670,7 @@ export class PaymentGate {
   async #recheck(row: PaymentRow): Promise<PaymentRow> {
     if (row.finalizedAt !== null) return row;
     try {
-      const outcome = await this.#observe(row);
+      const outcome = await this.#observe(row, { hint: row.transactionHash });
       if (outcome.status === "paid" && outcome.transactionHash === row.transactionHash) return row;
       return await this.store.unsettle(row.id);
     } catch (error) {
@@ -680,7 +683,7 @@ export class PaymentGate {
   async #wait(row: PaymentRow, hint: Hex | null): Promise<Outcome> {
     const deadline = Date.now() + CONFIRMATION_TIMEOUT_MS;
     for (;;) {
-      const outcome = await this.#observe(row);
+      const outcome = await this.#observe(row, { hint });
       if (["paid", "void", "otherwise", "doomed"].includes(outcome.status) || Date.now() > deadline) return outcome;
       // Unspent although the named transaction is mined means that it was some other transaction.
       if (outcome.status === "unused" && !(hint && (await this.#isPending(hint)))) return outcome;
@@ -706,7 +709,7 @@ export class PaymentGate {
    * transfer made by this exact authorization has the agreed payer, recipient and amount. That it can never count takes
    * a finalized block, because it cannot be taken back once the payer has been told.
    */
-  async #observe(row: PaymentRow, known?: Finalized): Promise<Outcome> {
+  async #observe(row: PaymentRow, { known, hint, withinMs = CONFIRMATION_TIMEOUT_MS }: { known?: Finalized; hint?: string | null; withinMs?: number } = {}): Promise<Outcome> {
     const { client } = this.chain;
     await this.chain.assertChain();
     const [address, authorizer, nonce] = [row.asset as Address, row.payer as Address, row.authorizationNonce as Hex];
@@ -723,27 +726,20 @@ export class PaymentGate {
       // Block times only increase, so after a finalized one the token refuses it for ever.
       return expired(block) ? never("the authorization expired unused", (finalized) => finalized.number <= depth && expired(finalized)) : { status: "unused" };
     }
-    for (let from = BigInt(row.claimedAtBlock); from <= depth; from += LOG_WINDOW) {
-      const to = from + LOG_WINDOW - 1n;
-      const range = { address, abi: usdgAbi, args: { authorizer, nonce }, fromBlock: from, toBlock: to < depth ? to : depth } as const;
-      const [[used], [cancelled]] = await rpc(
-        Promise.all([client.getContractEvents({ ...range, eventName: "AuthorizationUsed" }), client.getContractEvents({ ...range, eventName: "AuthorizationCanceled" })]),
-      );
-      if (cancelled) return never("the payer cancelled the authorization", (finalized) => cancelled.blockNumber <= finalized.number);
-      if (!used) continue;
-      const receipt = await rpc(client.getTransactionReceipt({ hash: used.transactionHash }));
-      const match = matchPayment(receipt.logs, { asset: address, payer: authorizer, payTo: row.payTo as Address, amount: BigInt(row.amountUnits), authorizationNonce: nonce });
-      if (match) return { status: "paid", transactionHash: receipt.transactionHash, transferLogIndex: match.logIndex, blockNumber: receipt.blockNumber.toString() };
-      const [other] = authorizedTransfers(receipt.logs, address).filter((t) => t.authorizationNonce === nonce && isAddressEqual(t.authorizer, authorizer)).map((t) => t.transfer);
-      if (other && other.value > 0n && isAddressEqual(other.to, row.payTo as Address)) {
-        const reason = `the authorization sent ${other.value} units instead of ${row.amountUnits}, in ${receipt.transactionHash}`;
-        if (receipt.blockNumber > (known ?? (await this.#finalized())).number) return { status: "doomed", reason };
-        return { status: "otherwise", reason, paidUnits: other.value.toString(), transactionHash: receipt.transactionHash, transferLogIndex: other.logIndex, blockNumber: receipt.blockNumber.toString() };
-      }
-      return never(`the payer's nonce was spent on something else, in ${receipt.transactionHash}`, (finalized) => receipt.blockNumber <= finalized.number);
-    }
+    const event = await findAuthorization(client, { asset: address, authorizer, nonce, from: BigInt(row.claimedAtBlock), to: depth, first: "oldest", hint: hint as Hex | null | undefined, withinMs, signal: this.#stopping.signal });
     // Spent, but the event is not visible yet, for example on a lagging RPC node.
-    return { status: "confirming" };
+    if (!event) return { status: "confirming" };
+    if (event.kind === "cancelled") return never("the payer cancelled the authorization", (finalized) => event.blockNumber <= finalized.number);
+    const receipt = await rpc(client.getTransactionReceipt({ hash: event.transactionHash }));
+    const match = matchPayment(receipt.logs, { asset: address, payer: authorizer, payTo: row.payTo as Address, amount: BigInt(row.amountUnits), authorizationNonce: nonce });
+    if (match) return { status: "paid", transactionHash: receipt.transactionHash, transferLogIndex: match.logIndex, blockNumber: receipt.blockNumber.toString() };
+    const [other] = authorizedTransfers(receipt.logs, address).filter((t) => t.authorizationNonce === nonce && isAddressEqual(t.authorizer, authorizer)).map((t) => t.transfer);
+    if (other && other.value > 0n && isAddressEqual(other.to, row.payTo as Address)) {
+      const reason = `the authorization sent ${other.value} units instead of ${row.amountUnits}, in ${receipt.transactionHash}`;
+      if (receipt.blockNumber > (known ?? (await this.#finalized())).number) return { status: "doomed", reason };
+      return { status: "otherwise", reason, paidUnits: other.value.toString(), transactionHash: receipt.transactionHash, transferLogIndex: other.logIndex, blockNumber: receipt.blockNumber.toString() };
+    }
+    return never(`the payer's nonce was spent on something else, in ${receipt.transactionHash}`, (finalized) => receipt.blockNumber <= finalized.number);
   }
 
   /** Runs `check` on every row that `next` finds, several at a time. Each row is due once a round. */
@@ -802,9 +798,9 @@ export class PaymentGate {
     const row = await this.store.lease(id, lease);
     if (!row) return;
     try {
-      if (row.status === "prepared" || row.status === "settling") await this.#apply(row, await this.#observe(row, finalized));
+      if (row.status === "prepared" || row.status === "settling") await this.#apply(row, await this.#observe(row, { known: finalized, withinMs: SEARCH_MS }));
       else if (row.status === "claimed") {
-        const outcome = await this.#observe(row, finalized);
+        const outcome = await this.#observe(row, { known: finalized, withinMs: SEARCH_MS });
         if (outcome.status === "void" || outcome.status === "otherwise") await this.#apply(row, outcome);
         // Paid although no response was ready. The payer can still ask for one until a refund is due.
         if (outcome.status === "paid" && BigInt(outcome.blockNumber) <= finalized.number) await this.#apply(row, outcome);
@@ -816,7 +812,7 @@ export class PaymentGate {
 
   async #finalize(row: PaymentRow, finalized: Finalized): Promise<void> {
     await this.store.touchPayment(row.id);
-    const outcome = await this.#observe(row, finalized);
+    const outcome = await this.#observe(row, { known: finalized, hint: row.transactionHash, withinMs: SEARCH_MS });
     if (outcome.status === "void" || outcome.status === "otherwise") return void (await this.#apply(row, outcome));
     if (outcome.status !== "paid" || BigInt(outcome.blockNumber) > finalized.number) return void this.log.warn({ payment: row.id, status: outcome.status }, "a payment is no longer where it was confirmed");
     const { status: _, ...transfer } = outcome;

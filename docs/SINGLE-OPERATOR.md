@@ -20,7 +20,7 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `X402_FACILITATOR_PRIVATE_KEY` | A wallet with a little ETH, and nothing else | Hosted facilitators are refused in this mode |
 | `ORACLE_PRIVATE_KEY`, `FREE_SIGNER_PRIVATE_KEY` | Two more keys | They sign paid and free responses |
 | `DATABASE_URL` | Postgres, `sslmode=verify-full` | One database for this API alone, with backups |
-| `RPC_URL` | Your own provider | It must search 9,000 blocks for events. Otherwise no payment is offered |
+| `RPC_URL` | Your own provider | It must search at least 10 blocks for events with one request. Otherwise no payment is offered. See below for one that takes fewer than 9,000 |
 | `CLIENT_IP_HEADER` | `x-real-ip` on Railway | |
 | `X402_DAILY_CAP` | 5 USDG, at most 25 | All payments together, in any 24 hours |
 | `X402_MAX_PRICE` | 0.02 USDG, at most 0.05 | No price may be over it |
@@ -28,6 +28,14 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `X402_PAUSED` | `false` | `true` stops new payments. Those on record are still finished |
 
 Prices are 0.01 USDG, and 0.02 for `/v1/dex/liquidity`, unless `PRICE_…` says otherwise. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
+
+### A provider that searches few blocks at once
+
+Alchemy's free plan takes 10 blocks for each search. The API notices this by itself, says so in the log when it starts, and searches in parts. It asks for at most 3 parts a second, waits when the provider limits requests, and asks for more blocks again after an hour, in case the plan changed.
+
+- A payment is normally found with one search, because its transaction is known. One that was interrupted is found by the state of the token at older blocks, with about 15 requests. Alchemy keeps that state. With a provider that does not, all blocks since the payment are searched, which takes 5 minutes for 9,000.
+- Nothing is decided by a search that did not finish. The payer is told that the payment may be charged and to try again with the same one, and the API goes on by itself.
+- Refunds need every transfer since the payment, so there is no shortcut. With 10 blocks at once, an hour of the chain takes about 17 minutes to search, and more than about 6 hours are refused. For an older payment, run the `single-refunds` command with `RPC_URL` set to a provider that takes more blocks. The API itself can stay with the one that it has.
 
 Run one instance, and keep it running: an API that sleeps does not finish interrupted payments.
 
