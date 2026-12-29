@@ -27,7 +27,7 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `X402_MIN_GAS_ETH` | 0.0005, at least 0.0001 | New payments stop below this, and below ten settlements at the present fee |
 | `X402_PAUSED` | `false` | `true` stops new payments. Those on record are still finished |
 
-Prices are 0.01 USDG, and 0.02 for `/v1/dex/liquidity`, unless `PRICE_…` says otherwise. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
+`/v1/normalize`, `/v1/wallet/state` and `/v1/tx/decode` cost 0.01 USDG each, unless `PRICE_…` says otherwise. `/v1/quote` and `/v1/dex/liquidity` are not offered in this mode: both use price data from Chainlink, and no licence to sell it is settled. They answer 404 before any payment is asked for or looked at, and they are missing from the MCP tools and the documents. No setting turns them on. That takes a change of `SINGLE_DISABLED` in `apps/api/src/config.ts`. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
 
 ### A provider that searches few blocks at once
 

@@ -64,6 +64,9 @@ export const ENDPOINTS: readonly Endpoint[] = [
   },
 ];
 
+/** What this installation offers. Everything that lists or prices endpoints starts from here. */
+export const offered = ({ disabled }: Pick<Config, "disabled">): readonly Endpoint[] => ENDPOINTS.filter((e) => !disabled.includes(e.path));
+
 /** The same text for every chain, with the name of the one that this API reads. */
 export const textFor = (text: string, chainId: number): string => text.replaceAll("Robinhood Chain", chainName(chainId));
 
@@ -261,7 +264,12 @@ export class KyroService {
     };
   }
 
+  assertOffered({ path }: Endpoint): void {
+    if (this.config.disabled.includes(path)) throw new KyroError("NOT_FOUND", `${path} is not offered here. Do not sign a payment for it`);
+  }
+
   async call(endpoint: Endpoint, rawInput: unknown, context: CallContext): Promise<CallResult> {
+    this.assertOffered(endpoint);
     const started = Date.now();
     const { nonce, retrievalNonce } = context;
     const requestHash = this.#requestHash(endpoint, rawInput, nonce);
@@ -580,6 +588,7 @@ export class KyroService {
   async info() {
     const { config } = this;
     const { env, chain } = config;
+    const sells = (path: EndpointPath) => !config.disabled.includes(path);
     // Null means it could not be checked, which is different from "not authorized".
     const read = async <T>(address: unknown, call: () => Promise<T>): Promise<T | null> => {
       if (!address) return null;
@@ -608,7 +617,7 @@ export class KyroService {
         keepers: publicOnly(env.KEEPER_URLS), operatorList: env.OPERATOR_LIST ?? null,
         facilitator: !env.X402_ENFORCE ? null : env.X402_FACILITATOR_URL ? (publicOnly([env.X402_FACILITATOR_URL])?.[0] ?? "private") : "self-hosted",
       },
-      endpoints: ENDPOINTS.map((e) => ({ method: e.method, path: e.path, tool: e.tool, price: amountFromUnits(config.prices[e.path], 6) })),
+      endpoints: offered(config).map((e) => ({ method: e.method, path: e.path, tool: e.tool, price: amountFromUnits(config.prices[e.path], 6) })),
       tiers: TIER_NAMES.map((name, tier) => ({
         tier, name, requestsPerMinute: env.TIER_RATE_LIMITS[tier], discountBps: env.TIER_DISCOUNT_BPS[tier], queuePriority: tier,
         minimumStake: tier === 0 ? "0" : (thresholds?.[tier - 1]?.toString() ?? null),
@@ -617,8 +626,9 @@ export class KyroService {
       capacity: { scope: "instance", maxConcurrentReads: env.MAX_CONCURRENT_READS, maxConcurrentDocuments: env.MAX_CONCURRENT_DOCUMENTS, maxDocumentsPerCaller: env.MAX_DOCUMENTS_PER_CALLER, maxConcurrentReadsPerProvider: env.MAX_CONCURRENT_PROVIDER_READS, maxProviderReadsPerCaller: env.MAX_PROVIDER_READS_PER_CALLER, queueSize: env.READ_QUEUE_SIZE, queueTimeoutMs: env.READ_QUEUE_TIMEOUT_MS },
       contracts: { registry: env.REGISTRY_ADDRESS ?? null, staking: env.STAKING_ADDRESS ?? null },
       sources: {
-        quotes: this.#quotes.configured, equitiesWithFeeds: Object.keys(chain.equities), secEdgar: Boolean(env.SEC_USER_AGENT),
-        dex: { "uniswap-v2": chain.uniswapV2Factory, "uniswap-v3": chain.uniswapV3Factory, "uniswap-v4": chain.uniswapV4StateView, aero: chain.aero, ramses: chain.ramses },
+        // Only what a call here can use.
+        quotes: sells("/v1/quote") ? this.#quotes.configured : null, equitiesWithFeeds: sells("/v1/quote") ? Object.keys(chain.equities) : [], secEdgar: Boolean(env.SEC_USER_AGENT),
+        dex: !sells("/v1/dex/liquidity") ? null : { "uniswap-v2": chain.uniswapV2Factory, "uniswap-v3": chain.uniswapV3Factory, "uniswap-v4": chain.uniswapV4StateView, aero: chain.aero, ramses: chain.ramses },
       },
     };
   }

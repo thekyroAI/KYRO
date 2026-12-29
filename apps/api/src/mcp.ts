@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { type KyroService, type DataRequest, ENDPOINTS, textFor, verifyInput, withoutSecret } from "./service.js";
+import { type KyroService, type DataRequest, ENDPOINTS, offered, textFor, verifyInput, withoutSecret } from "./service.js";
 
 // Keys defined by the x402 MCP transport specification.
 const PAYMENT_META = "x402/payment";
@@ -47,7 +47,7 @@ export function buildMcpServer(service: KyroService, { access, caller, onlyRecor
     }
   };
 
-  for (const endpoint of ENDPOINTS) {
+  for (const endpoint of offered(service.config)) {
     server.registerTool(
       endpoint.tool,
       {
@@ -99,7 +99,12 @@ export async function handleMcp(service: KyroService, request: FastifyRequest, r
   if (Array.isArray(request.body)) return void reply.status(400).send({ jsonrpc: "2.0", error: { code: -32600, message: "Batches are not supported. Send requests one at a time" }, id: null });
   // The library refuses invalid arguments by itself, and knows nothing of payments.
   const data = mcpDataRequest(request.body);
-  const invalid = data && data.payment !== undefined && data.endpoint.input.safeParse(data.input).error;
+  let invalid: unknown = data && data.payment !== undefined && data.endpoint.input.safeParse(data.input).error;
+  try {
+    if (data) service.assertOffered(data.endpoint);
+  } catch (error) {
+    invalid = error;
+  }
   if (invalid) return void reply.send({ jsonrpc: "2.0", id: (request.body as { id?: unknown }).id ?? null, result: await toolError(service, invalid, data) });
   const server = buildMcpServer(service, request);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
