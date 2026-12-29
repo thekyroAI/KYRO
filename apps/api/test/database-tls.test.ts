@@ -200,7 +200,7 @@ describe.skipIf(!HAS_CLUSTERS)("a real server", () => {
     expect(await open(url(undefined, "127.0.0.1"))).toEqual([{ ssl: true }]);
   }, 30_000);
   it("is refused with an expired certificate", async () => {
-    await use("DNS:localhost", ours, ["-days", "-1"]);
+    await use("DNS:localhost", ours, ["-days", "0"]);
     expect(await failure(open(url()))).toMatch(/CERT_HAS_EXPIRED/);
   }, 30_000);
   it("is asked again for each new connection, so one that loses its encryption later is not used", async () => {
