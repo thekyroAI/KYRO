@@ -17,9 +17,9 @@ export function Metrics() {
       <div className="wrap">
         <dl className="identity">
           <div><dt>Chain</dt><dd>{NETWORK.name}, {NETWORK.chainId}</dd></div>
-          <div><dt>Signed responses</dt><dd>{show(data?.verifiedCalls.toLocaleString("en-US"))}</dd></div>
-          <div><dt>Signer</dt><dd>{address(info?.signer.free, "–")}</dd></div>
-          <div><dt>Access</dt><dd>Free and read-only. Kyro takes no payments yet</dd></div>
+          <div><dt>Signed responses, free API</dt><dd>{show(data?.verifiedCalls.toLocaleString("en-US"))}</dd></div>
+          <div><dt>Signer, free responses</dt><dd>{address(info?.signer.free, "–")}</dd></div>
+          <div><dt>Access</dt><dd>Free sandbox. Paid API at $0.01 per request</dd></div>
         </dl>
         {error && <p className="notice bad" role="status" style={{ marginTop: 16 }}>{error.message}. {data ? "Showing the last values received." : ""}</p>}
       </div>

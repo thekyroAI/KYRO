@@ -4,10 +4,11 @@ import { Instrument } from "@/components/instrument";
 import { Integration } from "@/components/integration";
 import { LiveBadge } from "@/components/live-badge";
 import { Metrics } from "@/components/metrics";
+import { PaidApi } from "@/components/paid-api";
 import { Proofs } from "@/components/proofs";
 import { Receipts } from "@/components/receipts";
 import { Sandbox } from "@/components/sandbox";
-import { NETWORK } from "@/lib/network";
+import { FREE, NETWORK } from "@/lib/network";
 
 const instrumentSerif = localFont({ src: "./fonts/instrument-serif-latin-400-italic.woff2", weight: "400", style: "italic", fallback: ["Georgia", "serif"] });
 
@@ -26,12 +27,16 @@ export default function Dashboard() {
         </div>
       </div>
       <Metrics />
+      {FREE && <section className="wrap section">
+        <div className="head"><div><span className="badge">Early access</span><h2 style={{ marginTop: 12 }}>Paid API</h2><p>Pay per request in USDG on Robinhood Chain, with x402. No account and no API key.</p></div></div>
+        <PaidApi />
+      </section>}
       <section className="wrap section">
         <div className="head"><h2>What a response can prove</h2></div>
         <Proofs />
       </section>
       <section className="wrap section">
-        <div className="head"><div><h2>Try the oracle</h2><p>{NETWORK.test ? `Requests go to this staging API, which reads ${NETWORK.name}.` : "Requests go to the live API."} The signature is then checked again here, in your browser.</p></div></div>
+        <div className="head"><div><h2>Try the oracle</h2><p>{NETWORK.test ? `Requests go to this staging API, which reads ${NETWORK.name}.` : "Requests go to the live API, free of charge."} The signature is then checked again here, in your browser.</p></div></div>
         <Sandbox />
       </section>
       <section className="wrap section">

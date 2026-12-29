@@ -1,6 +1,7 @@
 "use client";
-import { API_URL, PINNED_SIGNER } from "@/lib/api";
+import { API_URL } from "@/lib/api";
 import { FREE, NETWORK } from "@/lib/network";
+import { PAID_API, paidExample, paidInstall } from "@/lib/paid";
 import { Code } from "./code";
 
 const USDG = NETWORK.usdg ?? "0x…";
@@ -47,39 +48,25 @@ const envelope = await response.json();
 // Now check it before you use it. See "Verification" in the API docs.
 console.log(envelope.data.price.decimal);`;
 
-const freeCurl = `curl "${API_URL}/v1/quote?symbol=AAPL"`;
-const freeExample = `import { verifyCanonicalEnvelope } from "@kyro/core/verify";
-
-// Who signs for Kyro. Keep it in your own configuration,
-// and never take it from the response that you are checking.
-const SIGNER = "${PINNED_SIGNER ?? "0x…"}";
-
-const response = await fetch(
-  "${API_URL}/v1/quote?symbol=AAPL");
-if (!response.ok) throw new Error(await response.text());
-const envelope = await response.json();
-
-const check = await verifyCanonicalEnvelope(envelope, SIGNER);
-if (!check.valid) throw new Error(check.reason);
-if (check.expired || check.staleNow) throw new Error("too old");
-console.log(envelope.data.price.decimal);`;
-
+const freeCurl = `curl "${API_URL}/v1/wallet/state?address=${PAID_API.payTo}"`;
 export function Integration() {
   if (FREE)
     return (
       <div className="pair">
         <div className="stack">
-          <h3>MCP client configuration</h3>
-          <p>Works with any client that supports Streamable HTTP. No key and no account is needed.</p>
+          <h3>Start with the free API</h3>
+          <p>Works with any MCP client that supports Streamable HTTP. No key and no account is needed.</p>
           <Code text={mcpConfig} lang="json" label="MCP configuration" />
           <p>Or add it to Claude Code:</p>
           <Code text={cliConfig} lang="sh" label="Claude Code command" />
+          <p>Or call it over REST:</p>
+          <Code text={freeCurl} lang="sh" label="curl example" />
         </div>
         <div className="stack">
-          <h3>Ask, and check the signature</h3>
-          <Code text={freeCurl} lang="sh" label="curl example" />
-          <p>The package <code>@kyro/core</code> is in the repository, and not on npm yet. <a className="link" href={`${API_URL}/llms.txt`}>llms.txt</a> has the steps to check a signature without it.</p>
-          <Code text={freeExample} lang="ts" label="verification example" />
+          <h3>Pay per request with x402</h3>
+          <p>In early access: ${PAID_API.price} in USDG on Robinhood Chain for each request. You sign, and Kyro submits the payment, so you need no ETH for gas.</p>
+          <Code text={paidInstall} lang="sh" label="install" />
+          <Code text={paidExample} lang="ts" label="x402 example" />
         </div>
       </div>
     );

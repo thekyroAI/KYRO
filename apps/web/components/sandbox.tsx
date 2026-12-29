@@ -4,6 +4,7 @@ import type { PaymentRequired } from "@x402/core/types";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { type ApiError, type Info, type Payment, type PaymentState, callOracle, useApi } from "@/lib/api";
 import { NETWORK } from "@/lib/network";
+import { isOffered } from "@/lib/paid";
 import { hasWallet, signPayment } from "@/lib/pay";
 import { type Call, type Saved, UnresolvedPayments, collect, mayPayAgain } from "@/lib/payments";
 import { EnvelopeView } from "./envelope";
@@ -48,6 +49,8 @@ const TEMPLATES: Record<string, { label: string; formats: string[] }> = {
 };
 const FORMAT_LABEL: Record<string, string> = { csv: "CSV", json: "JSON", xml: "XML", sql: "SQL (INSERT statements)", rss: "RSS", atom: "Atom", "sec-edgar": "SEC EDGAR" };
 const TABS = [["normalize", "Web2 normalizer"], ["quote", "Stock quote"], ["dex", "DEX liquidity"], ["wallet", "Wallet state"], ["tx", "Decode transaction"]] as const;
+const PATHS: Partial<Record<string, string>> = { quote: "/v1/quote", dex: "/v1/dex/liquidity" };
+const SHOWN = TABS.filter(([id]) => isOffered(PATHS[id] ?? ""));
 type Tab = (typeof TABS)[number][0];
 
 const get = (path: string, form: FormData): Call => {
@@ -159,7 +162,7 @@ export function Sandbox() {
     {saved.length > 0 && <Unresolved saved={saved} busy={busy} onAsk={(s) => void run(s.call, s.payment)} onRemove={remove} />}
     <div className="card">
       <div className="tabs" role="tablist" aria-label="Data source">
-        {TABS.map(([id, label]) => <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="sandbox-panel" onClick={() => choose(id)}>{label}</button>)}
+        {SHOWN.map(([id, label]) => <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={tab === id} aria-controls="sandbox-panel" onClick={() => choose(id)}>{label}</button>)}
       </div>
       <div className="split" id="sandbox-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
         {tab === "normalize" && <Normalizer onRun={(call) => void run(call)} edgar={info?.sources.secEdgar ?? null}>{button}</Normalizer>}
@@ -304,7 +307,7 @@ function Normalizer({ onRun, edgar, children }: { onRun: (call: Call) => void; e
       {mode === "url" && NETWORK.test && <p className="notice">The public test environment fetches nothing from the internet, so it refuses this. Paste the document instead.</p>}
       {mode === "content" ? <Field label="Document" hint={isEdgar ? "A companyfacts or submissions file from data.sec.gov. Text that you paste is not marked as coming from the SEC" : undefined}><textarea value={content} onChange={(e) => setContent(e.target.value)} required spellCheck={false} /></Field> : isEdgar ? (
         <>
-          {edgar === false && <p className="notice">SEC retrieval is turned off on this server because SEC_USER_AGENT is not set.</p>}
+          {edgar === false && <p className="notice">This API does not fetch from the SEC. Paste the file instead.</p>}
           <Field label="Ticker"><input name="ticker" defaultValue="AAPL" required maxLength={10} /></Field>
         </>
       ) : <Field label="Document URL" hint="Public https addresses only"><input name="url" type="url" placeholder="https://" pattern="https://.*" title="An https URL" required /></Field>}

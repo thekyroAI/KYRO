@@ -1,6 +1,7 @@
 "use client";
 import { API_URL, type Info, useApi } from "@/lib/api";
 import { FREE, NETWORK } from "@/lib/network";
+import { PAID_API, isOffered, paidPrice } from "@/lib/paid";
 import { Code } from "./code";
 
 type Schema = { type?: string; enum?: unknown[]; default?: unknown; description?: string };
@@ -10,7 +11,8 @@ type Spec = { paths: Record<string, Record<string, Operation>> };
 
 const EXAMPLES: Record<string, string> = {
   "/v1/normalize": `curl ${API_URL}/v1/normalize -H 'content-type: application/json' \\\n  -d '{"format":"csv","content":"Price\\n\\"$1,234.50\\"\\n"}'`,
-  "/v1/quote": `curl '${API_URL}/v1/quote?symbol=AAPL${FREE ? "" : "&source=hybrid"}'`,
+  "/v1/quote": `curl '${API_URL}/v1/quote?symbol=AAPL&source=hybrid'`,
+  "/v1/wallet/state": `curl '${API_URL}/v1/wallet/state?address=${PAID_API.payTo}'`,
   "/v1/dex/liquidity": `curl '${API_URL}/v1/dex/liquidity?token=${NETWORK.sampleToken?.address ?? "0x…"}'`,
   "/v1/verify": `curl ${API_URL}/v1/verify -H 'content-type: application/json' \\\n  -d "{\\"envelope\\": $(cat response.json)}"`,
 };
@@ -32,9 +34,11 @@ export function ApiReference({ part }: { part: "endpoints" | "tiers" }) {
   if (!spec.data) return <p className="muted">Loading endpoints…</p>;
   return (
     <>
-      <p>Generated from <a className="link" href={`${API_URL}/openapi.json`}>openapi.json</a>. Agents can read <a className="link" href={`${API_URL}/llms.txt`}>llms.txt</a>.{FREE ? " No call needs a key or a payment." : " A call with a price answers 402 until it is paid."}</p>
+      {FREE
+        ? <p>The examples call the free API behind the sandbox. The <a className="link" href="#payment">paid API</a> takes the same requests at <code>{PAID_API.url}</code>, and answers a call with a price with a 402 until it is paid. Neither needs a key. Agents can read its <a className="link" href={`${PAID_API.url}/openapi.json`}>openapi.json</a> and <a className="link" href={`${PAID_API.url}/llms.txt`}>llms.txt</a>.</p>
+        : <p>Generated from <a className="link" href={`${API_URL}/openapi.json`}>openapi.json</a>. Agents can read <a className="link" href={`${API_URL}/llms.txt`}>llms.txt</a>. A call with a price answers 402 until it is paid.</p>}
       <div className="card">
-        {Object.entries(spec.data.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => {
+        {Object.entries(spec.data.paths).filter(([path]) => isOffered(path)).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => {
           const body = op.requestBody?.content["application/json"].schema;
           const inputs = [
             ...(op.parameters ?? []).filter((p) => p.in !== "header").map((p) => ({ ...p.schema, name: p.name, required: p.required, description: p.description })),
@@ -43,12 +47,12 @@ export function ApiReference({ part }: { part: "endpoints" | "tiers" }) {
           const example = EXAMPLES[path];
           return (
             <article className="endpoint" key={method + path}>
-              <header><span className="badge">{method.toUpperCase()}</span><h3 className="mono">{path}</h3>{!FREE && <span className={`badge ${op["x-price-usdg"] ? "accent" : ""}`}>{op["x-price-usdg"] ? `${op["x-price-usdg"]} USDG` : "Free"}</span>}</header>
+              <header><span className="badge">{method.toUpperCase()}</span><h3 className="mono">{path}</h3>{FREE ? <span className={`badge ${paidPrice(path) ? "accent" : ""}`}>{paidPrice(path) ? `${paidPrice(path)} on the paid API` : "Free"}</span> : <span className={`badge ${op["x-price-usdg"] ? "accent" : ""}`}>{op["x-price-usdg"] ? `${op["x-price-usdg"]} USDG` : "Free"}</span>}</header>
               <p>{(op.description ?? op.summary).replaceAll("`", "")}</p>
               {inputs.length > 0 && (
                 <dl className="facts">{inputs.map((i) => (
                   <div key={i.name} style={{ display: "contents" }}><dt className="mono">{i.name}{i.required ? " *" : ""}</dt>
-                    <dd>{i.description && `${i.description}.`}{i.enum ? <span className="muted"> {i.description ? "One of: " : ""}{i.enum.map((v) => JSON.stringify(v)).join(", ")}.</span> : null}{i.default !== undefined && !Array.isArray(i.default) ? <span className="muted"> Default {String(i.default)}.</span> : null}</dd></div>
+                    <dd>{i.description && `${i.description}.`}{i.enum ? <span className="muted"> {i.description ? "One of: " : ""}{i.enum.filter((v) => isOffered(String(v))).map((v) => JSON.stringify(v)).join(", ")}.</span> : null}{i.default !== undefined && !Array.isArray(i.default) ? <span className="muted"> Default {String(i.default)}.</span> : null}</dd></div>
                 ))}</dl>
               )}
               {example && <Code text={example} lang="sh" label={`${path} example`} />}

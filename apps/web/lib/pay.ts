@@ -94,7 +94,7 @@ export async function checkResponse(envelope: unknown, options: Partial<CheckOpt
       return invalid(reason);
     }
     const at = /^([1-9]\d{0,8}):(0x[0-9a-f]{64})$/.exec(pin ?? "");
-    if (!at) return unknown("This page was built without the list of operators to trust, so it cannot tell whose signatures count.");
+    if (!at) return unknown(FREE ? "The signature fits the content, but this page does not check payments or who signs paid responses. Use verifyDirectResponse from kyro-x402." : "This page was built without the list of operators to trust, so it cannot tell whose signatures count.");
     let rules: Awaited<ReturnType<typeof followLists>>;
     try {
       rules = await followLists({ version: Number(at[1]), hash: at[2] as Hex }, await lists());

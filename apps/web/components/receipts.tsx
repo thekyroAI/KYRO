@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ApiError, ENDPOINT_LABEL, type Info, type Receipt, ago, getJson, short, useApi } from "@/lib/api";
 import { FREE, NETWORK } from "@/lib/network";
+import { isOffered } from "@/lib/paid";
 import { Code } from "./code";
 
 type Page = { receipts: Receipt[]; nextCursor: string | null };
@@ -46,7 +47,7 @@ export function Receipts({ full = false }: { full?: boolean }) {
       {full && (
         <div className="row" style={{ maxWidth: 460 }}>
           <label className="field"><span>Type</span>
-            <select value={endpoint} onChange={filter(setEndpoint)}><option value="">All types</option>{Object.entries(ENDPOINT_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+            <select value={endpoint} onChange={filter(setEndpoint)}><option value="">All types</option>{Object.entries(ENDPOINT_LABEL).filter(([k]) => isOffered(k)).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           </label>
           {!FREE && <label className="field"><span>Payment</span>
             <select value={paid} onChange={filter(setPaid)}><option value="">Any</option><option value="true">Paid</option><option value="false">Not paid</option></select>
