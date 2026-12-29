@@ -668,6 +668,13 @@ export class Store {
     return row ?? null;
   }
 
+  /** The transaction that committed this root, if this API sent it. */
+  async checkpointTransaction(root: string): Promise<string | null> {
+    const { checkpoints } = this.t;
+    const [row] = await this.db.select({ transactionHash: checkpoints.transactionHash }).from(checkpoints).where(and(eq(checkpoints.root, root), eq(checkpoints.status, "committed"))).limit(1);
+    return row?.transactionHash ?? null;
+  }
+
   async pendingCheckpoint(): Promise<CheckpointRow | null> {
     const [row] = await this.db.select().from(this.t.checkpoints).where(ne(this.t.checkpoints.status, "committed")).limit(1);
     return row ?? null;

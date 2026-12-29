@@ -127,6 +127,9 @@ const schema = z.object({
 
   REGISTRY_ADDRESS: optional(address),
   STAKING_ADDRESS: optional(address),
+  FEE_VAULT_ADDRESS: optional(address),
+  // Where REGISTRY_ADDRESS, STAKING_ADDRESS and FEE_VAULT_ADDRESS come from when they are not set: see src/deployments.ts.
+  DEPLOYMENTS_FILE: optional(z.string()),
   CHECKPOINT_PRIVATE_KEY: optional(privateKey),
   CHECKPOINT_INTERVAL_SECONDS: withDefault(int(0, 604_800), 0),
   TIER_RATE_LIMITS: withDefault(fourInts, "60,300,1200,6000"),

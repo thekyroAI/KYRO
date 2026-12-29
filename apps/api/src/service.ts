@@ -556,7 +556,8 @@ export class KyroService {
   /** The vault's own books, read at one block. `collected` includes fees it has not routed yet. */
   async #feeVault() {
     const none = { address: null, collected: null, routed: null, unrouted: null };
-    const address = this.config.env.X402_PAY_TO;
+    // The vault of the deployment if there is one, and else where payments go, which may be a vault too.
+    const address = this.config.env.FEE_VAULT_ADDRESS ?? this.config.env.X402_PAY_TO;
     if (!address) return { status: "not_configured" as const, ...none };
     try {
       await this.chain.assertChain();
@@ -591,9 +592,15 @@ export class KyroService {
       }
     };
     const client = this.chain.client;
-    const [authorized, thresholds] = await Promise.all([
+    const committer = this.checkpoints.committer;
+    const [authorized, committerAuthorized, thresholds, checkpoints, latest] = await Promise.all([
       read(env.REGISTRY_ADDRESS, () => client.readContract({ address: env.REGISTRY_ADDRESS as `0x${string}`, abi: registryAbi, functionName: "isSigner", args: [this.signer.address] })),
+      committer && committer !== this.signer.address
+        ? read(env.REGISTRY_ADDRESS, () => client.readContract({ address: env.REGISTRY_ADDRESS as `0x${string}`, abi: registryAbi, functionName: "isSigner", args: [committer] }))
+        : Promise.resolve(undefined),
       read(env.STAKING_ADDRESS, () => client.readContract({ address: env.STAKING_ADDRESS as `0x${string}`, abi: stakingAbi, functionName: "tierThresholds" })),
+      this.checkpoints.status(),
+      env.REGISTRY_ADDRESS ? this.checkpoints.latest().catch(() => null) : Promise.resolve(null),
     ]);
     return {
       name: "Kyro", schemaVersion: SCHEMA_VERSION,
@@ -615,7 +622,11 @@ export class KyroService {
       })),
       // Rate limits and queue order are kept in memory, so they hold within one instance and not across several.
       capacity: { scope: "instance", maxConcurrentReads: env.MAX_CONCURRENT_READS, maxConcurrentDocuments: env.MAX_CONCURRENT_DOCUMENTS, maxDocumentsPerCaller: env.MAX_DOCUMENTS_PER_CALLER, maxConcurrentReadsPerProvider: env.MAX_CONCURRENT_PROVIDER_READS, maxProviderReadsPerCaller: env.MAX_PROVIDER_READS_PER_CALLER, queueSize: env.READ_QUEUE_SIZE, queueTimeoutMs: env.READ_QUEUE_TIMEOUT_MS },
-      contracts: { registry: env.REGISTRY_ADDRESS ?? null, staking: env.STAKING_ADDRESS ?? null },
+      contracts: { registry: env.REGISTRY_ADDRESS ?? null, staking: env.STAKING_ADDRESS ?? null, feeVault: env.FEE_VAULT_ADDRESS ?? null },
+      checkpoints: {
+        ...checkpoints, committerAuthorizedOnchain: committerAuthorized === undefined ? authorized : committerAuthorized,
+        latest: latest && { id: latest.id, root: latest.root, transactionHash: latest.transactionHash, committedAt: latest.committedAt },
+      },
       sources: {
         quotes: this.#quotes.configured, equitiesWithFeeds: Object.keys(chain.equities), secEdgar: Boolean(env.SEC_USER_AGENT),
         dex: { "uniswap-v2": chain.uniswapV2Factory, "uniswap-v3": chain.uniswapV3Factory, "uniswap-v4": chain.uniswapV4StateView, aero: chain.aero, ramses: chain.ramses },
