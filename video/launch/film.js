@@ -140,8 +140,7 @@ const benefits = t => head(t, 960, 270, 'Built for agents.', 168, S5, { t1: S5E 
 // ---- 6. close ----
 const S6 = 25.2;
 const close = t => lockup(t, 960, 380, 4.2, S6) + pill(t, 960, 690, 'kyroai.xyz', 78, S6 + .85, { twist: 8 }) +
-  row(t, 858, 34, [['● x402 live', 'pill', 40, S6 + 1.15, -2, `background:${INK};color:${LIME};`], ['MCP', 'pill', 40, S6 + 1.3, 2, `background:${INK};color:${LIME};`]], 99) +
-  (t > S6 + 1.5 ? T(960, 1010, 'Independent project. Not affiliated with Robinhood.', 28, `transform:translate(-50%,-50%);font-weight:500;opacity:${cl(t, S6 + 1.5, S6 + 1.8)}`, '') : '');
+  row(t, 858, 34, [['● x402 live', 'pill', 40, S6 + 1.15, -2, `background:${INK};color:${LIME};`], ['MCP', 'pill', 40, S6 + 1.3, 2, `background:${INK};color:${LIME};`]], 99);
 
 // ---- cursor ----
 const cy = j => Y + BAR + 5 + 72 + j * 114;
