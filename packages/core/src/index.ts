@@ -16,6 +16,7 @@ export * from "./normalize/index.js";
 export * from "./chain/networks.js";
 export * from "./chain/config.js";
 export * from "./chain/failover.js";
+export * from "./chain/logs.js";
 export * from "./chain/feed.js";
 export * from "./chain/payment.js";
 export * from "./chain/evidence.js";

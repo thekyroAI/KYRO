@@ -13,7 +13,7 @@ describe("the website of the free API on Robinhood Chain", () => {
     ["NEXT_PUBLIC_API_URL", { NEXT_PUBLIC_API_URL: "" }], ["NEXT_PUBLIC_API_URL", { NEXT_PUBLIC_API_URL: "http://api.example.com" }], ["NEXT_PUBLIC_API_URL", { NEXT_PUBLIC_API_URL: "https://api.example.com/v1" }],
     ["NEXT_PUBLIC_KYRO_SIGNER", { NEXT_PUBLIC_KYRO_SIGNER: "" }], ["NEXT_PUBLIC_KYRO_SIGNER", { NEXT_PUBLIC_KYRO_SIGNER: `0x${"0".repeat(40)}` }],
     ["NEXT_PUBLIC_TEST_ENVIRONMENT", { NEXT_PUBLIC_TEST_ENVIRONMENT: "true" }], ["NEXT_PUBLIC_KYRO_VAULT", { NEXT_PUBLIC_KYRO_VAULT: `0x${"b".repeat(40)}` }], ["BACKEND_PASSWORD", { BACKEND_PASSWORD: "a-long-password" }],
-    ["NEXT_PUBLIC_WALLET_KEY", { NEXT_PUBLIC_WALLET_KEY: "0x1234" }],
+    ["NEXT_PUBLIC_WALLET_KEY", { NEXT_PUBLIC_WALLET_KEY: "0x1234" }], ["KYRO_API_REDIRECT_URL", { KYRO_API_REDIRECT_URL: "http://api.example.com" }], ["KYRO_API_REDIRECT_URL", { KYRO_API_REDIRECT_URL: "https://api.example.com/v1" }],
   ])("is refused because of %s: %o", (name, change) => {
     const problems = mainnetProblems({ ...good, ...change });
     expect(problems).toHaveLength(1);

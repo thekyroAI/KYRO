@@ -16,13 +16,18 @@ export interface Receipt {
 export interface Stats {
   verifiedCalls: number; paidCalls: number; usdgFees: Amount;
   feeVault: { status: "ok" | "not_configured" | "not_a_fee_vault" | "unavailable"; collected: Amount | null; unrouted: Amount | null };
-  checkpoint: { status: "ok" | "not_configured" | "unavailable"; latest: { id: string; root: string; leafCount: number; committedAt: string } | null };
+  checkpoint: { status: "ok" | "not_configured" | "unavailable"; latest: { id: string; root: string; leafCount: number; committedAt: string; transactionHash?: string | null } | null };
 }
 export interface Info {
   signer: { address: string; free: string; authorizedOnchain: boolean | null };
   chain: { id: number; name: string; isMainnet: boolean; explorerUrl: string | null };
-  contracts: { registry: string | null; staking: string | null };
-  payments: { enforced: boolean; asset: { address: string }; payTo: string | null };
+  contracts: { registry: string | null; staking: string | null; feeVault?: string | null };
+  /** Missing from an API older than this website. */
+  checkpoints?: {
+    scheduled: boolean; intervalSeconds: number; committer: string | null; balanceEth: string | null; hasGas: boolean | null; committerAuthorizedOnchain: boolean | null;
+    latest: { id: string; root: string; transactionHash: string | null; committedAt: string } | null;
+  };
+  payments: { enforced: boolean; asset: { address: string }; payTo: string | null; mode?: string };
   endpoints: { method: string; path: string; tool: string; price: Amount }[];
   tiers: { tier: number; name: string; requestsPerMinute: number; discountBps: number; queuePriority: number; minimumStake: string | null }[];
   sources: { quotes: string[]; equitiesWithFeeds: string[]; secEdgar: boolean };

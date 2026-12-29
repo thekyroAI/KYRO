@@ -1,7 +1,7 @@
 import { setImmediate as pause } from "node:timers/promises";
 import { type ChainContext, KyroError, nextLevel, optionalRead, proofFrom, receiptLeaf, rpc, unixSeconds } from "@kyro/core";
 import type { FastifyBaseLogger } from "fastify";
-import { BaseError, ContractFunctionRevertedError, type Hex, createWalletClient, http, zeroHash } from "viem";
+import { type Address, BaseError, ContractFunctionRevertedError, type Hex, createWalletClient, formatEther, http, zeroHash } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { Config } from "./config.js";
 import { registryAbi } from "./contracts.js";
@@ -44,6 +44,8 @@ const KEPT_TREES = 50;
 
 export interface OnchainCheckpoint {
   id: string;
+  /** Null if this API did not send it and it is too old to find quickly. */
+  transactionHash: string | null;
   root: string;
   leafCount: number;
   periodStart: string;
@@ -59,6 +61,8 @@ export class Checkpoints {
   readonly #trees = new Map<string, Promise<Hex[][]>>();
   #building: Promise<unknown> = Promise.resolve();
   #latest: { value: OnchainCheckpoint | null; until: number } | null = null;
+  /** Roots and the transactions that committed them, which never change. */
+  readonly #transactions = new Map<string, string>();
 
   constructor(
     readonly config: Config,
@@ -66,6 +70,33 @@ export class Checkpoints {
     readonly store: Store,
     readonly log: FastifyBaseLogger,
   ) {}
+
+  /** The key that sends checkpoints: CHECKPOINT_PRIVATE_KEY, or else ORACLE_PRIVATE_KEY. */
+  get #key(): Hex | undefined {
+    return this.config.env.CHECKPOINT_PRIVATE_KEY ?? this.config.env.ORACLE_PRIVATE_KEY;
+  }
+
+  /** The address that sends checkpoints, or null if there is no key for it. */
+  get committer(): Address | null {
+    const key = this.#key;
+    return key ? privateKeyToAccount(key).address : null;
+  }
+
+  /** Whether checkpoints are sent, by whom, and whether that wallet has ETH for them. Null where it could not be read. */
+  async status() {
+    const { env } = this.config;
+    const committer = this.committer;
+    const scheduled = env.CHECKPOINT_INTERVAL_SECONDS > 0 && Boolean(env.REGISTRY_ADDRESS && committer);
+    let balance: bigint | null = null;
+    if (committer && env.REGISTRY_ADDRESS)
+      try {
+        await this.chain.assertChain();
+        balance = await rpc(this.chain.client.getBalance({ address: committer }));
+      } catch {
+        balance = null;
+      }
+    return { scheduled, intervalSeconds: env.CHECKPOINT_INTERVAL_SECONDS, committer, balanceEth: balance === null ? null : formatEther(balance), hasGas: balance === null ? null : balance > 0n };
+  }
 
   /** Commits a Merkle root of all receipts not yet anchored. Returns null if there are none. */
   commit(): Promise<CheckpointRow | null> {
@@ -77,10 +108,16 @@ export class Checkpoints {
     const { env } = this.config;
     const address = env.REGISTRY_ADDRESS;
     // The registry accepts checkpoints from an oracle signer or the owner.
-    const key = env.CHECKPOINT_PRIVATE_KEY ?? env.ORACLE_PRIVATE_KEY;
+    const key = this.#key;
     if (!address || !key) throw new KyroError("SOURCE_NOT_CONFIGURED", "Checkpoints need REGISTRY_ADDRESS and ORACLE_PRIVATE_KEY");
     await this.chain.assertChain();
     const { client } = this.chain;
+    const account = privateKeyToAccount(key);
+    // A signer without ETH cannot send anything. Nothing is prepared until it has some, and the next run tries again.
+    if ((await rpc(client.getBalance({ address: account.address }))) === 0n) {
+      this.log.warn({ committer: account.address }, "checkpoint skipped: the checkpoint signer holds no ETH");
+      return null;
+    }
     // Finish an interrupted checkpoint before starting another. The wait lets the chain clock catch up with ours.
     const checkpoint =
       (await this.store.pendingCheckpoint()) ??
@@ -92,7 +129,6 @@ export class Checkpoints {
     let onchainId = await rpc(client.readContract({ address, abi: registryAbi, functionName: "checkpointIdOfRoot", args: [root] }));
     let transactionHash = checkpoint.transactionHash;
     if (onchainId === 0n) {
-      const account = privateKeyToAccount(key);
       const args = [root, BigInt(checkpoint.leafCount), BigInt(checkpoint.periodStart), BigInt(checkpoint.periodEnd)] as const;
       const { request } = await rpc(
         client.simulateContract({ account, address, abi: registryAbi, functionName: "commitCheckpoint", args }).catch((error: unknown) => {
@@ -101,6 +137,13 @@ export class Checkpoints {
           throw new KyroError("UPSTREAM_INVALID", `The registry refused the checkpoint: ${revert.data?.errorName ?? "unknown reason"}`);
         }),
       );
+      const [gas, fees, balance] = await Promise.all([
+        rpc(client.estimateContractGas({ account, address, abi: registryAbi, functionName: "commitCheckpoint", args })),
+        rpc(client.estimateFeesPerGas()),
+        rpc(client.getBalance({ address: account.address })),
+      ]);
+      if (balance < gas * fees.maxFeePerGas)
+        throw new KyroError("UPSTREAM_UNAVAILABLE", `The checkpoint signer ${account.address} holds ${formatEther(balance)} ETH, and the checkpoint needs about ${formatEther(gas * fees.maxFeePerGas)}`);
       const wallet = createWalletClient({ account, chain: client.chain, transport: http(this.config.chain.rpcUrl) });
       transactionHash = await rpc(wallet.writeContract(request));
       await this.store.markCheckpoint(checkpoint.id, { transactionHash });
@@ -133,10 +176,26 @@ export class Checkpoints {
     let value: OnchainCheckpoint | null = null;
     if (id > 0n) {
       const c = await rpc(read({ address, abi: registryAbi, functionName: "getCheckpoint", args: [id] }));
-      value = { id: id.toString(), root: c.root, leafCount: Number(c.leafCount), periodStart: iso(c.periodStart), periodEnd: iso(c.periodEnd), committedAt: iso(c.committedAt) };
+      value = { id: id.toString(), transactionHash: await this.#transactionOf(address, c.root), root: c.root, leafCount: Number(c.leafCount), periodStart: iso(c.periodStart), periodEnd: iso(c.periodEnd), committedAt: iso(c.committedAt) };
     }
     this.#latest = { value, until: Date.now() + 15_000 };
     return value;
+  }
+
+  /** The transaction that committed a root: from the database if this API sent it, and else from recent events. */
+  async #transactionOf(address: Address, root: Hex): Promise<string | null> {
+    const known = this.#transactions.get(root) ?? (await this.store.checkpointTransaction(root).catch(() => null));
+    if (known) return this.#transactions.set(root, known), known;
+    const { client } = this.chain;
+    try {
+      const blockNumber = await rpc(client.getBlockNumber());
+      const events = await client.getContractEvents({ address, abi: registryAbi, eventName: "CheckpointCommitted", args: { root }, fromBlock: blockNumber > 9_000n ? blockNumber - 9_000n : 0n });
+      const found = events[0]?.transactionHash ?? null;
+      if (found) this.#transactions.set(root, found);
+      return found;
+    } catch {
+      return null;
+    }
   }
 
   #tree(id: string): Promise<Hex[][]> {

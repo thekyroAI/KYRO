@@ -15,6 +15,7 @@ RUN mkdir -p /out/apps/api /out/packages/core \
  && cp apps/api/package.json /out/apps/api/ && cp packages/core/package.json /out/packages/core/ \
  && cd /out && pnpm install --prod --frozen-lockfile --ignore-scripts --filter @kyro/api... \
  && cp -r /src/apps/api/dist /src/apps/api/migrations apps/api/ && cp -r /src/packages/core/dist packages/core/ \
+ && mkdir -p packages/contracts/deployments && find /src/packages/contracts/deployments -maxdepth 1 -name '*.json' ! -name '*.dry-run.json' -exec cp {} packages/contracts/deployments/ \; \
  && rm pnpm-lock.yaml pnpm-workspace.yaml
 
 FROM ${NODE_IMAGE}

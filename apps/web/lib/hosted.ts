@@ -40,6 +40,9 @@ export function mainnetProblems(env: Env): string[] {
   const { NEXT_PUBLIC_API_URL: api = "", NEXT_PUBLIC_KYRO_SIGNER: signer = "" } = env;
   if (env.NEXT_PUBLIC_CHAIN_ID !== String(ROBINHOOD_CHAIN_ID)) problems.push(`NEXT_PUBLIC_CHAIN_ID must be ${ROBINHOOD_CHAIN_ID}`);
   if (!URL.canParse(api) || new URL(api).protocol !== "https:" || new URL(api).origin !== api.replace(/\/$/, "")) problems.push("NEXT_PUBLIC_API_URL must be the https:// address of the API, without a path");
+  // Where proxy.ts sends /api/*, /mcp, /openapi.json, /llms.txt and /health. NEXT_PUBLIC_API_URL if it is not set.
+  const redirect = env.KYRO_API_REDIRECT_URL;
+  if (redirect && (!URL.canParse(redirect) || new URL(redirect).protocol !== "https:" || new URL(redirect).origin !== redirect.replace(/\/$/, ""))) problems.push("KYRO_API_REDIRECT_URL must be the https:// address of the API, without a path");
   // Without it, visitors would take whatever key the API names for Kyro's.
   if (!ADDRESS.test(signer) || /^0x0+$/.test(signer)) problems.push("NEXT_PUBLIC_KYRO_SIGNER must be the address of FREE_SIGNER_PRIVATE_KEY");
   if (env.NEXT_PUBLIC_FREE !== "true") problems.push("NEXT_PUBLIC_FREE must be true, because this API takes no payments");

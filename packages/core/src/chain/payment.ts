@@ -1,5 +1,6 @@
 import { type Address, type Hex, type Log, type PublicClient, isAddressEqual, parseAbi, parseEventLogs } from "viem";
 import type { CanonicalEnvelope } from "../envelope.js";
+import { checkAttestation } from "../verify.js";
 
 const abi = parseAbi([
   "event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)",
@@ -92,4 +93,47 @@ export async function verifyEnvelopePayment(
     return mismatch("the transfer has a different recipient or amount");
   const head = await client.getBlockNumber({ cacheTime: 0 });
   return { status: "confirmed", payer, amount: transfer.value, blockNumber: receipt.blockNumber, confirmations: head - receipt.blockNumber + 1n };
+}
+
+export interface DirectTerms {
+  /** The chain, the token and Kyro's receiving wallet, all from your own configuration and none from the response. */
+  chainId: number;
+  asset: Address;
+  payTo: Address;
+  /** The signer of Kyro's paid responses, which you already trust. */
+  signer: Address;
+  /** Your wallet and what you paid, if you know them. Without them, somebody else's payment passes as well. */
+  payer?: Address;
+  amount?: bigint;
+  /** How many blocks deep the payment has to be. */
+  confirmations?: number;
+}
+export type DirectCheck = { status: "valid" | "invalid" | "payment not verified"; reason: string | null; expired: boolean; staleNow: boolean };
+
+/**
+ * Checks a paid response of a Kyro that one operator runs alone, without keepers: that its signer made it, and that your
+ * own provider of the chain shows the payment that it names. It does not show that this is the only response to that
+ * payment, because nobody but Kyro records that. An answer of a Kyro with keepers is checked with `verifyPaidResponse`.
+ */
+export async function verifyDirectResponse(
+  response: unknown,
+  client: Pick<PublicClient, "getTransactionReceipt" | "getBlockNumber" | "getChainId">,
+  { chainId, signer, confirmations = 10, ...terms }: DirectTerms,
+  now = new Date(),
+): Promise<DirectCheck> {
+  const { valid, reason, expired, staleNow } = await checkAttestation(response, signer, { now, expectedChainId: chainId });
+  const as = (status: DirectCheck["status"], why: string | null): DirectCheck => ({ status, reason: why, expired, staleNow });
+  if (!valid) return as("invalid", reason);
+  try {
+    const serves = await client.getChainId();
+    if (serves !== chainId) return as("payment not verified", `The provider serves chain ${serves}, and not ${chainId}`);
+    const found = await verifyEnvelopePayment(response as CanonicalEnvelope, client, terms);
+    if (found.status === "not_paid") return as("invalid", "This response says that nobody paid for it");
+    // It can also be that the provider is behind, or that a reorganization moved the payment, so this is no forgery.
+    if (found.status === "mismatch") return as("payment not verified", `The payment that this response names was not found: ${found.reason}`);
+    if (found.confirmations < BigInt(confirmations)) return as("payment not verified", `The payment has ${found.confirmations} of ${confirmations} confirmations`);
+  } catch {
+    return as("payment not verified", "The chain could not be asked about the payment");
+  }
+  return as("valid", null);
 }

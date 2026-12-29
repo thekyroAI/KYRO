@@ -20,9 +20,6 @@ importers:
 
   apps/api:
     dependencies:
-      '@kyro/core':
-        specifier: workspace:*
-        version: link:../../packages/core
       '@fastify/cors':
         specifier: ^11.4.3
         version: 11.4.3
@@ -32,6 +29,9 @@ importers:
       '@fastify/rate-limit':
         specifier: ^11.3.1
         version: 11.3.1
+      '@kyro/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@libsql/client':
         specifier: ^0.18.0
         version: 0.18.0
@@ -211,6 +211,22 @@ importers:
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
+
+  packages/x402-client:
+    dependencies:
+      canonicalize:
+        specifier: ^5.1.0
+        version: 5.1.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@x402/fetch':
+        specifier: ^2.35.0
+        version: 2.35.0
+      viem:
+        specifier: ^2.58.15
+        version: 2.58.15(typescript@7.1.2)(zod@4.6.7)
 
 packages:
 
@@ -1446,6 +1462,9 @@ packages:
 
   '@x402/evm@2.35.0':
     resolution: {integrity: sha512-ryfPRDbi2BnfaCrLJkT6wU2BoHfm49JbTZGFwumFUMQGwUSJ8zG4lfh7IZmybP+DQShyWqnKBPzSWXbE7H/p7w==}
+
+  '@x402/fetch@2.35.0':
+    resolution: {integrity: sha512-VUWLdyNaSL6ZUIV3hrcoG70tb+V56EfGAeFkqPCkneqkd+trzL+hFPkKfxKP9gJrZrMX4zGCm2aQ53to9rUg+Q==}
 
   abitype@1.2.3:
     resolution: {integrity: sha512-Ofer5QUnuUdTFsBRwARMoWKOH1ND5ehwYhJ3OJ/BQO+StkwQjHw0XyVh4vDttzHB7QOFhPHa/o413PJ82gU/Tg==}
@@ -3423,6 +3442,10 @@ snapshots:
       - mppx
       - typescript
       - utf-8-validate
+
+  '@x402/fetch@2.35.0':
+    dependencies:
+      '@x402/core': 2.35.0
 
   abitype@1.2.3(typescript@7.1.2)(zod@4.6.7):
     optionalDependencies:

@@ -14,6 +14,7 @@
     "test": "vitest run", "stack:local": "tsx test/local-stack.ts", "stack:staging": "tsx test/staging-stack.ts",
     "checkpoint": "tsx --env-file-if-exists=../../.env src/cli/checkpoint.ts",
     "refunds": "tsx --env-file-if-exists=../../.env src/cli/refunds.ts",
+    "single-refunds": "tsx --env-file-if-exists=../../.env src/cli/single-refunds.ts",
     "witness": "tsx --env-file-if-exists=../../.env src/cli/witness.ts",
     "operator": "tsx --env-file-if-exists=../../.env src/cli/operator.ts",
     "check:live": "tsx --env-file-if-exists=../../.env src/cli/check-live.ts",

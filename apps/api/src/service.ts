@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import {
   type Attestation, type AttestationInput, type CanonicalEnvelope, type CanonicalPayload, type ChainContext, KyroError, type EndpointPath, type HandlerResult, type PaymentBinding, type Release, type VerificationResult, amountFromUnits, buildPayload,
   canonicalJson, createChain, createParser, createQuoteReader, dexInput, hashPayload, normalize, normalizeInput, quoteInput, randomNonce, readDex, readTransaction, readWallet,
-  SIGNING, rpc, signAttestation, signEnvelope, optionalRead, txInput, isLegacyVersion, checkAttestation, checkLegacyAttestation, verifyArchived, verifyCanonicalEnvelope, walletInput, ATTESTATION_TYPES, attestationDomain, SCHEMA_VERSION, DEFAULT_HTTP,
+  SIGNING, rpc, signAttestation, signEnvelope, optionalRead, txInput, isLegacyVersion, checkAttestation, checkLegacyAttestation, verifyArchived, verifyCanonicalEnvelope, verifyDirectResponse, walletInput, ATTESTATION_TYPES, attestationDomain, SCHEMA_VERSION, DEFAULT_HTTP,
   type HttpOptions, ROBINHOOD_CHAIN_ID, chainName, explorerLink, isPublicUrl,
 } from "@kyro/core";
 import type { PaymentRequired, SettleResponse } from "@x402/core/types";
 import type { FastifyBaseLogger } from "fastify";
-import { type Hex, type LocalAccount, keccak256, stringToHex } from "viem";
+import { type Address, type Hex, type LocalAccount, keccak256, stringToHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { type Access, AccessControl, TIER_NAMES } from "./access.js";
@@ -21,6 +21,7 @@ import { type PaymentView, view, withPayment } from "./payment-state.js";
 import { type HeldPayment, type PaidRequest, PaymentGate, PaymentRequiredError, heldError, isPayer, registration } from "./payments.js";
 import { type Fate, refundFate, refundNonce } from "./refunds.js";
 import { Releaser, keepersAt } from "./release.js";
+import { transferFate } from "./single-refunds.js";
 import { PriorityScheduler } from "./scheduler.js";
 import { type Decider, PrimaryDecider, type Standing, Witness, localSigner, remoteChecker, remoteSigner } from "./witness.js";
 
@@ -156,11 +157,12 @@ export class KyroService {
     const decider: Decider = env.WITNESS_DATABASE_URL ? new Witness(env.WITNESS_DATABASE_URL, store, log, env.NODE_ENV === "production", { pin: parsePin(env.OPERATOR_LIST as string) as Pin, problem: (list) => settingsProblem(config, list), trust: (list) => chainTrust(config, list),
       signer: env.HISTORY_PRIVATE_KEY ? localSigner(privateKeyToAccount(env.HISTORY_PRIVATE_KEY)) : remoteSigner(env.HISTORY_SIGNER_URL as string, env.HISTORY_SIGNER_TOKEN),
       checker: remoteChecker(env.CHECKER_URL as string, env.CHECKER_TOKEN as string) }) : new PrimaryDecider(store);
-    if (env.X402_ENFORCE && !env.WITNESS_DATABASE_URL) log.warn("WITNESS_DATABASE_URL is not set: restoring the database could undo decisions about payments");
+    if (config.single) log.warn("X402_MODE=single-operator: there is no witness and there are no keepers. After the database was restored, a payment could be answered or refunded twice: see docs/SINGLE-OPERATOR.md");
+    else if (env.X402_ENFORCE && !env.WITNESS_DATABASE_URL) log.warn("WITNESS_DATABASE_URL is not set: restoring the database could undo decisions about payments");
     if (env.KEEPER_URLS) {
       const checker = remoteChecker(env.CHECKER_URL as string, env.CHECKER_TOKEN as string);
       this.releaser = new Releaser({ keepers: keepersAt(env.KEEPER_URLS), pin: parsePin(env.OPERATOR_LIST as string) as Pin, signer, confirm: (request) => checker.release!(request), chain: this.chain, log, hasLegacy: () => store.hasLegacy() });
-    } else if (env.X402_ENFORCE) log.warn("KEEPER_URLS is not set: no client can check the payment of a response");
+    } else if (env.X402_ENFORCE && !config.single) log.warn("KEEPER_URLS is not set: no client can check the payment of a response");
     this.payments = new PaymentGate(config, this.chain, store, decider, log, this.releaser);
     this.#scheduler = new PriorityScheduler({ concurrency: env.MAX_CONCURRENT_READS, queue: env.READ_QUEUE_SIZE, timeoutMs: env.READ_QUEUE_TIMEOUT_MS });
     this.#documents = new PriorityScheduler({ concurrency: env.MAX_CONCURRENT_DOCUMENTS, perCaller: env.MAX_DOCUMENTS_PER_CALLER, queue: env.READ_QUEUE_SIZE, timeoutMs: env.READ_QUEUE_TIMEOUT_MS });
@@ -406,13 +408,14 @@ export class KyroService {
     for (const row of await this.store.overduePayments(100)) {
       try {
         const after = await this.#follow(row, await this.payments.decider.decide(registration(row), "refund", null), { transport: "rest", started: Date.now() });
-        if (after.status === "refund_due") this.log.error({ payment: row.id, payer: row.payer, amountUnits: row.amountUnits, transactionHash: row.transactionHash }, "refund due: see Refunds in docs/DEPLOYMENT.md");
+        if (after.status === "refund_due") this.log.error({ payment: row.id, payer: row.payer, amountUnits: row.amountUnits, transactionHash: row.transactionHash }, this.config.single ? "refund due: see docs/SINGLE-OPERATOR.md" : "refund due: see Refunds in docs/DEPLOYMENT.md");
       } catch (err) {
         await this.store.touchPayment(row.id);
         this.log.warn({ err, payment: row.id }, "a refund could not be decided");
       }
     }
     await this.payments.reconcile();
+    await this.payments.watchLimits().catch((err) => this.log.warn({ err }, "the limits for payments could not be checked"));
     for (const row of await this.store.followDisproved()) this.log.error({ payment: row.id, payer: row.payer, amountUnits: row.amountUnits }, "refund due for a payment that was called void: see Refunds in docs/DEPLOYMENT.md");
     await this.#followRefunds().catch((err) => this.log.warn({ err }, "refunds could not be checked"));
     for (const receipt of await this.store.misnamedReceipts(100)) await this.#correct(receipt).catch((err) => this.log.warn({ err, payment: receipt.payment.id }, "a receipt could not be corrected"));
@@ -425,7 +428,7 @@ export class KyroService {
     const { id: deployment } = await this.payments.decider.identity();
     for (const { payment, refund } of rows) {
       const genuine = refund?.nonce === refundNonce(deployment, payment.authorizationKey);
-      const fate: Fate = genuine ? await refundFate(this.chain, payment, refund) : { is: "other", why: "there is no record of a refund with this payment's nonce" };
+      const fate: Fate = genuine ? await (this.config.single ? transferFate(this.chain, this.store, payment, refund) : refundFate(this.chain, payment, refund)) : { is: "other", why: "there is no record of a refund with this payment's nonce" };
       if (fate.is === "paid" && payment.status === "refund_due") await this.store.recordRefunded(payment.id, { refundTransactionHash: fate.transactionHash, refundLogIndex: fate.logIndex });
       if (fate.is !== "paid") {
         this.log.error({ payment: payment.id, fate }, "a refund is marked as paid, and the chain does not show it");
@@ -468,14 +471,14 @@ export class KyroService {
     return {
       signature,
       /** Whether it counts, by everything that a client can check. Kyro's word for it is worth less than your own check. */
-      standing: await this.#standing(envelope, isLegacy, isPaid, signature),
+      standing: await this.#standing(envelope, isLegacy, isPaid, signature, known !== null),
       receiptId: known?.call.id ?? null,
       paymentReceipt: known ? this.#payment(known) : null,
       checkpointProof: known ? await this.checkpoints.prove(known) : null,
     };
   }
 
-  async #standing(envelope: Record<string, unknown>, isLegacy: boolean, isPaid: boolean, { valid, expired, staleNow, reason }: VerificationResult): Promise<{ status: string; reason: string | null; expired: boolean; stale: boolean }> {
+  async #standing(envelope: Record<string, unknown>, isLegacy: boolean, isPaid: boolean, { valid, expired, staleNow, reason }: VerificationResult, onRecord: boolean): Promise<{ status: string; reason: string | null; expired: boolean; stale: boolean }> {
     // Two different things: `expired` is about the signed response, `stale` about how old the data in it is now.
     const as = (status: string, why: string | null) => ({ status, reason: why, expired, stale: staleNow });
     const until = () => (envelope as unknown as CanonicalEnvelope).attestation.expiresAt;
@@ -487,10 +490,18 @@ export class KyroService {
     }
     if (!valid) return as("invalid", reason);
     if (!isPaid) return expired ? as("expired", `Nobody paid for it, and it expired at ${until()}. Do not act on it`) : as("free", "Nobody paid for it, as it says itself. If you paid, this is not the response to your payment");
-    if (!this.releaser) return as("payment not verified", "This installation has no keepers, so nothing shows the payment");
-    const checked = await this.releaser.verify(envelope);
+    if (!this.releaser && !this.config.single) return as("payment not verified", "This installation has no keepers, so nothing shows the payment");
+    // Our own record is the only one that says which response a payment got.
+    if (!this.releaser && !onRecord) return as("payment not verified", "This API has no record of this response");
+    const checked = this.releaser ? await this.releaser.verify(envelope) : await this.#direct(envelope);
     if (checked.status !== "valid") return as(checked.status, checked.reason);
     return checked.expired ? as("expired", `It is genuine and paid for, and it expired at ${until()}. Do not act on it`) : as("valid", null);
+  }
+
+  /** What the chain shows about a response of a single operator. Only our own signer and wallet count, whoever the caller names. */
+  #direct(envelope: unknown) {
+    const { chain, env } = this.config;
+    return verifyDirectResponse(envelope, this.chain.client, { chainId: chain.chainId, asset: chain.usdg, payTo: env.X402_PAY_TO as Address, signer: this.signer.address, confirmations: env.X402_CONFIRMATIONS });
   }
 
   /** What anyone needs to check a paid response: every list of the operators with its signatures, and where the keepers are. */
@@ -545,7 +556,8 @@ export class KyroService {
   /** The vault's own books, read at one block. `collected` includes fees it has not routed yet. */
   async #feeVault() {
     const none = { address: null, collected: null, routed: null, unrouted: null };
-    const address = this.config.env.X402_PAY_TO;
+    // The vault of the deployment if there is one, and else where payments go, which may be a vault too.
+    const address = this.config.env.FEE_VAULT_ADDRESS ?? this.config.env.X402_PAY_TO;
     if (!address) return { status: "not_configured" as const, ...none };
     try {
       await this.chain.assertChain();
@@ -580,9 +592,15 @@ export class KyroService {
       }
     };
     const client = this.chain.client;
-    const [authorized, thresholds] = await Promise.all([
+    const committer = this.checkpoints.committer;
+    const [authorized, committerAuthorized, thresholds, checkpoints, latest] = await Promise.all([
       read(env.REGISTRY_ADDRESS, () => client.readContract({ address: env.REGISTRY_ADDRESS as `0x${string}`, abi: registryAbi, functionName: "isSigner", args: [this.signer.address] })),
+      committer && committer !== this.signer.address
+        ? read(env.REGISTRY_ADDRESS, () => client.readContract({ address: env.REGISTRY_ADDRESS as `0x${string}`, abi: registryAbi, functionName: "isSigner", args: [committer] }))
+        : Promise.resolve(undefined),
       read(env.STAKING_ADDRESS, () => client.readContract({ address: env.STAKING_ADDRESS as `0x${string}`, abi: stakingAbi, functionName: "tierThresholds" })),
+      this.checkpoints.status(),
+      env.REGISTRY_ADDRESS ? this.checkpoints.latest().catch(() => null) : Promise.resolve(null),
     ]);
     return {
       name: "Kyro", schemaVersion: SCHEMA_VERSION,
@@ -593,6 +611,7 @@ export class KyroService {
         enforced: env.X402_ENFORCE, protocol: "x402 v2", scheme: "exact (EIP-3009)", network: `eip155:${chain.chainId}`,
         asset: { address: chain.usdg, symbol: "USDG", decimals: 6 }, payTo: env.X402_PAY_TO ?? null,
         confirmations: env.X402_CONFIRMATIONS,
+        ...(config.single && { mode: env.X402_MODE, limits: { paused: config.single.paused, perPayment: amountFromUnits(config.single.maxPrice, 6), per24Hours: amountFromUnits(config.single.dailyCap, 6) } }),
         keepers: publicOnly(env.KEEPER_URLS), operatorList: env.OPERATOR_LIST ?? null,
         facilitator: !env.X402_ENFORCE ? null : env.X402_FACILITATOR_URL ? (publicOnly([env.X402_FACILITATOR_URL])?.[0] ?? "private") : "self-hosted",
       },
@@ -603,7 +622,11 @@ export class KyroService {
       })),
       // Rate limits and queue order are kept in memory, so they hold within one instance and not across several.
       capacity: { scope: "instance", maxConcurrentReads: env.MAX_CONCURRENT_READS, maxConcurrentDocuments: env.MAX_CONCURRENT_DOCUMENTS, maxDocumentsPerCaller: env.MAX_DOCUMENTS_PER_CALLER, maxConcurrentReadsPerProvider: env.MAX_CONCURRENT_PROVIDER_READS, maxProviderReadsPerCaller: env.MAX_PROVIDER_READS_PER_CALLER, queueSize: env.READ_QUEUE_SIZE, queueTimeoutMs: env.READ_QUEUE_TIMEOUT_MS },
-      contracts: { registry: env.REGISTRY_ADDRESS ?? null, staking: env.STAKING_ADDRESS ?? null },
+      contracts: { registry: env.REGISTRY_ADDRESS ?? null, staking: env.STAKING_ADDRESS ?? null, feeVault: env.FEE_VAULT_ADDRESS ?? null },
+      checkpoints: {
+        ...checkpoints, committerAuthorizedOnchain: committerAuthorized === undefined ? authorized : committerAuthorized,
+        latest: latest && { id: latest.id, root: latest.root, transactionHash: latest.transactionHash, committedAt: latest.committedAt },
+      },
       sources: {
         quotes: this.#quotes.configured, equitiesWithFeeds: Object.keys(chain.equities), secEdgar: Boolean(env.SEC_USER_AGENT),
         dex: { "uniswap-v2": chain.uniswapV2Factory, "uniswap-v3": chain.uniswapV3Factory, "uniswap-v4": chain.uniswapV4StateView, aero: chain.aero, ramses: chain.ramses },

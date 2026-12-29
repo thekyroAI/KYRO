@@ -27,33 +27,7 @@ Use a separate key for each role.
 
 ## 3. Deploy the contracts
 
-```bash
-cd packages/contracts
-export CONTRACT_OWNER=0x... ORACLE_SIGNER=0x...
-export USDG_ADDRESS=0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168
-export FEE_TREASURY=0x...
-# Optional second recipient:
-export FEE_OPERATIONS=0x... FEE_OPERATIONS_BPS=2000
-# Optional staking. Amounts are in the token's smallest units:
-export STAKING_TOKEN_ADDRESS=0x... TIER_1_THRESHOLD=... TIER_2_THRESHOLD=... TIER_3_THRESHOLD=...
-```
-
-Simulate first. This sends nothing:
-
-```bash
-node tools/forge.mjs script script/Deploy.s.sol --rpc-url https://rpc.mainnet.chain.robinhood.com
-```
-
-Then deploy. **This sends irreversible transactions.** Import the deployer key into an encrypted keystore instead of putting it on the command line:
-
-```bash
-cast wallet import kyro-deployer --interactive   # cast is part of Foundry
-node tools/forge.mjs script script/Deploy.s.sol --rpc-url https://rpc.mainnet.chain.robinhood.com --account kyro-deployer --broadcast
-```
-
-The script refuses to run on any chain other than `CHAIN_ID` (4663 by default), and checks that the fee token has 6 decimals. Without a staking token it skips `KyroStaking`, and every caller is in the public tier.
-
-Contracts can be verified on Blockscout with `forge verify-contract --verifier blockscout --verifier-url https://robinhoodchain.blockscout.com/api`.
+Follow [packages/contracts/README.md](../packages/contracts/README.md). It has the exact commands for a dry run and for a broadcast with verification on [Blockscout](https://robinhoodchain.blockscout.com). `script/Deploy.s.sol` deploys `KyroRegistry`, `KyroFeeVault` and `KyroStaking`, authorizes the oracle signer in the registry, and writes the addresses to `packages/contracts/deployments/4663.json`, which the API reads by itself. It refuses any chain other than `CHAIN_ID` (4663 by default) and a fee token without 6 decimals. Without a staking token it deploys nothing, unless `SKIP_STAKING=true` says that every caller is to be in the public tier.
 
 ## 4. Run the API
 
