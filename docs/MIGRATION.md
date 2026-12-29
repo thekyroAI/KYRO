@@ -1,4 +1,4 @@
-# From CANON to KYRO
+# Updating a client that uses the old names
 
 The product was called Kyro before its technical names were. Now they agree. **The names are part of what gets signed, so this is a new protocol and not a new label.** Nothing that was signed under an old name is valid under a new one, and nothing translates between them.
 

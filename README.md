@@ -37,7 +37,7 @@ To show it to people elsewhere, behind a password and on a chain with an ID of i
 
 Brand files are in `apps/web/public/brand`: the lime symbol, which the website uses on every background, the white one as it was supplied, and the app icon.
 
-The technical names say Kyro everywhere: the packages `@kyro/*`, the contracts, `X-Kyro-*` headers, `KYRO_*` settings, MCP tools, and the names inside signatures, such as `Kyro` and `KYRO payment/2`. They replaced the earlier CANON names, and the two do not work together. [What changed, and what a client has to do](docs/MIGRATION.md).
+The technical names say Kyro everywhere: the packages `@kyro/*`, the contracts, `X-Kyro-*` headers, `KYRO_*` settings, MCP tools, and the names inside signatures, such as `Kyro` and `KYRO payment/2`. Clients made for the names before these need an update: [what changed, and what a client has to do](docs/MIGRATION.md).
 
 ## Verify a response
 

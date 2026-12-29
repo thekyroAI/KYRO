@@ -45,6 +45,20 @@ describe("addresses", () => {
     for (const path of ["/api", "/api/api/health", "/apihealth", "/api/nope"]) expect((await fetch(free.url + path)).status, path).toBe(404);
     for (const path of ["/v1/verify", "/api/v1/verify", "/verify", "/api/verify"]) expect((await post(free.url + path, { envelope: {} })).status, path).toBe(200);
   });
+  it("says the former name of the product in nothing that a client reads, and lists every tool as kyro_*", async () => {
+    for (const { url } of [free, paid]) {
+      const client = new Client({ name: "names", version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`)));
+      const { tools } = await client.listTools();
+      expect(tools.map(({ name }) => name).sort()).toEqual(["dex_liquidity", "normalize", "oracle_info", "stock_quote", "tx_decode", "verify_receipt", "wallet_state"].map((name) => `kyro_${name}`));
+      const documents = await Promise.all(["/openapi.json", "/llms.txt", "/v1/oracle/info", "/v1/stats", "/v1/receipts", "/v1/quote?symbol=AAPL"].map(async (path) => { const answer = await fetch(url + path); return `${path} ${JSON.stringify([...answer.headers])} ${await answer.text()}`; }));
+      const said = [JSON.stringify([client.getServerVersion(), client.getInstructions(), tools]), ...documents];
+      for (const text of said) expect(text.match(/.{0,40}canon(?!ical).{0,40}/i)?.[0], text.slice(0, 40)).toBeUndefined();
+      // No alias either: a client for the old names has to be updated, and gets an error that is not signed.
+      expect(await client.callTool({ name: "canon_wallet_state", arguments: { address: accounts.payer.address } })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("not found") }] });
+      await client.close();
+    }
+  });
   it("names a paid endpoint the same way at both addresses, so one payment fits both", async () => {
     const terms = async (path: string) => decodePaymentRequiredHeader((await fetch(paid.url + path)).headers.get("payment-required") as string);
     expect(await terms("/api/v1/quote?symbol=AAPL")).toEqual(await terms("/v1/quote?symbol=AAPL"));

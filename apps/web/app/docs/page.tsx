@@ -83,7 +83,7 @@ export default function Page() {
               </> : <>
               <p>A paid response counts only if the API, the payment checker and two keepers all signed it, if your own provider of the chain shows the payment, and if the response is in the public register. Whose signatures count follows from the list of operators in your own configuration, never from the response that you are checking.</p>
               <p>Without a connection to the chain the answer is <code>payment not verified</code>, and never <code>valid</code>. A response that nobody paid for has null payment fields and one signature, by another key: check that one with <code>verifyCanonicalEnvelope</code> from <code>@kyro/core/verify</code>. If you paid, do not accept it.</p>
-              <p className="muted">Responses from before the technical names were changed say <code>canon/2</code> or <code>canon/3</code>. Their signatures can still be checked with <code>@kyro/core/legacy</code>, which proves less. Kyro makes no new ones.</p>
+              <p className="muted">Responses in formats older than <code>kyro.v1</code> can still have their signatures checked with <code>@kyro/core/legacy</code>, which proves less. Kyro makes no new ones.</p>
               <p>To check a signature without this package, follow the steps in <a className="link" href={`${API_URL}/llms.txt`}>llms.txt</a>. Take exactly <code>attestation</code> and <code>release</code> out before you hash the rest.</p>
               <Code text={VERIFY} lang="ts" label="verification example" />
               <p>Three separate things can be proven, and none stands in for another:</p>
