@@ -30,10 +30,8 @@ const ff = a => new Promise((ok, no) => execFile('ffmpeg', ['-y', '-loglevel', '
     }
     enc.stdin.end(); await new Promise(r => enc.on('close', r));
   }));
-  const pg = await open();
-  fs.writeFileSync(OUT + '/events.json', JSON.stringify(await pg.evaluate(() => EVENTS)));
   await b.close();
-  execFileSync('python3', [__dirname + '/audio.py', OUT + '/events.json', OUT + '/ui.wav'], { stdio: 'inherit' });
+  execFileSync('python3', [__dirname + '/audio.py', OUT + '/ui.wav'], { stdio: 'inherit' });
   fs.writeFileSync(OUT + '/parts.txt', [...Array(WORKERS)].map((_, w) => `file part${w}.mkv`).join('\n'));
   await ff(['-f', 'concat', '-i', OUT + '/parts.txt', '-i', OUT + '/ui.wav', '-vf', 'scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p', '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-profile:v', 'high',
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'aac', '-b:a', '192k', '-t', DUR, '-movflags', '+faststart', `${OUT}/kyro-launch.mp4`]);

@@ -161,8 +161,4 @@ function render(t) {
   return true;
 }
 
-// Sound cues: [time, sound, step of the scale]
-const EVENTS = [[0, 'pop', 0], [.3, 'pop', 4], [.95, 'soft', 2], [1.5, 'pop', 5], [S2, 'soft', 1], [S2 + .28, 'pop', 0], ...SRC.map((_, i) => [CARDT(i), 'pop', [0, 2, 1, 3, 2, 4][i]]), [7.85, 'whoosh', 0], [WIN, 'pop', 0], [8.62, 'pop', 3],
-  ...CLICKS.map(c => [c, 'click', 0]), ...SRC.map((_, i) => [STEP(i) + .12, 'pop', i]), [15.35, 'pop', 1], ...CT.map((c, i) => [c, 'pop', 2 + i]), [RESP, 'soft', 1], [STAMP, 'stamp', 0], [RCPT, 'whoosh', 0], [RCPT + .4, 'pop', 5],
-  [S5, 'pop', 0], ...[0, 1, 2].map(i => [S5 + .5 + i * .32, 'pop', 2 + i]), ...[0, 1, 2].map(i => [S5 + 1.6 + i * .2, 'soft', 3 + i]), [S6, 'pop', 0], [S6 + .42, 'pop', 4], [S6 + .85, 'pop', 5], [S6 + 1.15, 'soft', 3], [S6 + 1.3, 'soft', 4]];
 if (!location.hash) document.fonts.ready.then(() => { const t0 = performance.now(); requestAnimationFrame(function f(n) { render((n - t0) / 1000 % DUR); requestAnimationFrame(f); }); });
