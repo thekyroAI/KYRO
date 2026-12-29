@@ -1,0 +1,61 @@
+# Payments with a single operator
+
+`X402_MODE=single-operator` lets one person take small x402 payments on Robinhood Chain without the witness and the two keepers of the full design. It is for a capped launch. Everything else about payments stays as strict as in the full design, and hard limits bound what can go wrong.
+
+## What is given up
+
+- **Nobody but this API records which response a payment got.** After an old copy of the database was restored, a payment made since that copy can be answered a second time, and one that was refunded can be answered. This is risk M11, and the operator accepts it. The payer is never charged twice, because USDG takes each authorization once.
+- **Whoever steals the key for paid responses can sign false ones.** A client can still check that its own payment is on the chain, and `/v1/verify` counts only responses on record here.
+- **One person decides about refunds.** The money stays under the owners of the receiving wallet, whose keys are never on the server.
+
+After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was looked at. The daily limit forgets what the database forgot, so up to one more day's limit can come in.
+
+## Settings
+
+| Setting | Value | |
+|---|---|---|
+| `X402_ENFORCE` | `true` | |
+| `X402_MODE` | `single-operator` | Never the default |
+| `X402_PAY_TO` | The receiving wallet | Use a multisig. It must not be a wallet whose key is on the server |
+| `X402_FACILITATOR_PRIVATE_KEY` | A wallet with a little ETH, and nothing else | Hosted facilitators are refused in this mode |
+| `ORACLE_PRIVATE_KEY`, `FREE_SIGNER_PRIVATE_KEY` | Two more keys | They sign paid and free responses |
+| `DATABASE_URL` | Postgres, `sslmode=verify-full` | One database for this API alone, with backups |
+| `RPC_URL` | Your own provider | It must search at least 10 blocks for events with one request. Otherwise no payment is offered. See below for one that takes fewer than 9,000 |
+| `CLIENT_IP_HEADER` | `x-real-ip` on Railway | |
+| `X402_DAILY_CAP` | 5 USDG, at most 25 | All payments together, in any 24 hours |
+| `X402_MAX_PRICE` | 0.02 USDG, at most 0.05 | No price may be over it |
+| `X402_MIN_GAS_ETH` | 0.0005, at least 0.0001 | New payments stop below this, and below ten settlements at the present fee |
+| `X402_PAUSED` | `false` | `true` stops new payments. Those on record are still finished |
+
+Prices are 0.01 USDG, and 0.02 for `/v1/dex/liquidity`, unless `PRICE_…` says otherwise. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
+
+### A provider that searches few blocks at once
+
+Alchemy's free plan takes 10 blocks for each search. The API notices this by itself, says so in the log when it starts, and searches in parts. It asks for at most 3 parts a second, waits when the provider limits requests, and asks for more blocks again after an hour, in case the plan changed.
+
+- A payment is normally found with one search, because its transaction is known. One that was interrupted is found by the state of the token at older blocks, with about 15 requests. Alchemy keeps that state. With a provider that does not, all blocks since the payment are searched, which takes 5 minutes for 9,000.
+- Nothing is decided by a search that did not finish. The payer is told that the payment may be charged and to try again with the same one, and the API goes on by itself.
+- Refunds need every transfer since the payment, so there is no shortcut. With 10 blocks at once, an hour of the chain takes about 17 minutes to search, and more than about 6 hours are refused. For an older payment, run the `single-refunds` command with `RPC_URL` set to a provider that takes more blocks. The API itself can stay with the one that it has.
+
+Run one instance, and keep it running: an API that sleeps does not finish interrupted payments.
+
+When a limit is reached, calls get HTTP 503 with `PAYMENTS_PAUSED` instead of an offer, `/health` says `"payments": "paused"`, and the log has one error. A payment that is on record already is never stopped by a limit.
+
+## Payments without an answer
+
+An API that crashes between the charge and the response leaves a paid call unanswered. The payer can collect the response for 30 days with the same payment. After that, or once you give it up, a refund is due. The log then says `refund due`.
+
+Run these on your own computer, with `DATABASE_URL`, `CHAIN_ID=4663`, `RPC_URL`, `X402_MODE=single-operator` and `X402_PAY_TO`. No key is needed, and none is ever asked for.
+
+1. `pnpm --filter @kyro/api single-refunds` lists every payment that came in and has no response, and what to do next.
+2. `single-refunds close <id>` gives up the response. Within a minute the API marks the payment as `refund_due`, unless it answered first. From then on it never answers.
+3. `single-refunds prepare <id>` checks on the chain that the payment came in and that nothing went back yet. It prints the transfer to make. Make exactly that one in the multisig, once. The refund goes only to the wallet that paid.
+4. `single-refunds sent <id> <transaction hash>` records it, once a finalized block shows it. That takes about 20 minutes. Another amount, sender or recipient is refused, and so is a transfer that already counts for another refund.
+
+`prepare` cannot see a transfer that the owners have signed and not sent. Look at the queue of the multisig first.
+
+`single-refunds unexplained <first block>` lists transfers to the receiving wallet that no payment on record explains, such as those that a restored database forgot. Such a payment was perhaps answered already, so look into it before you pay it back.
+
+## Turning it off
+
+`X402_PAUSED=true` stops new payments at the next start. Keep the API, its database and its keys until the list of unanswered payments is empty, because payers can collect for 30 days. Do not switch this installation to `X402_ENFORCE=false`: a free API on Robinhood Chain needs other settings and does not start with these, and nobody could collect.

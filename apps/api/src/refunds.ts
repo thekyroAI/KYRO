@@ -5,6 +5,7 @@ import type { Config } from "./config.js";
 import { keepersAt } from "./release.js";
 import { multisigAbi, usdgAbi } from "./contracts.js";
 import type { PaymentRow, RefundRow, Store } from "./db/store.js";
+import { allTransfers } from "./events.js";
 
 /**
  * Refunds. A payment is `refund_due` once the witness has decided that no response will ever be delivered for it. Then:
@@ -466,12 +467,12 @@ export class Refunds {
     await this.chain.assertChain();
     const { number: final } = await rpc(client.getBlock({ blockTag: "finalized" }));
     const found = [];
-    for (let from = fromBlock; from <= final; from += LOG_WINDOW) {
-      const to = from + LOG_WINDOW - 1n;
-      const events = await rpc(client.getContractEvents({ address: this.config.chain.usdg as Address, abi: usdgAbi, eventName: "Transfer", args: { to: payTo }, fromBlock: from, toBlock: to < final ? to : final }));
+    const all = await allTransfers(client, { asset: this.config.chain.usdg as Address, by: { to: payTo }, fromBlock, toBlock: final });
+    for (let i = 0; i < all.length; i += 500) {
+      const events = all.slice(i, i + 500);
       const known = await this.store.knownTransfers([...new Set(events.map((e) => e.transactionHash))]);
       for (const { transactionHash, logIndex, args, blockNumber } of events)
-        if (!known.has(`${transactionHash}:${logIndex}`)) found.push({ transactionHash, logIndex, from: args.from as Address, units: String(args.value), blockNumber: blockNumber.toString() });
+        if (!known.has(`${transactionHash}:${logIndex}`)) found.push({ transactionHash, logIndex, from: args.from, units: String(args.value), blockNumber: blockNumber.toString() });
     }
     return found;
   }

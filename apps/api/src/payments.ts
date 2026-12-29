@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { type ChainContext, KyroError, type EndpointPath, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@kyro/core";
+import { type ChainContext, KyroError, type EndpointPath, LOG_WINDOW, PAYMENT_SCHEME, type PaymentBinding, TRANSFER_WITH_AUTHORIZATION, amountFromUnits, authorizedTransfers, matchPayment, paymentNonce, rpc } from "@kyro/core";
 import { HTTPFacilitatorClient, x402ResourceServer } from "@x402/core/server";
 import { type PaymentPayload, type PaymentRequired, type PaymentRequirements, SettleError } from "@x402/core/types";
 import { ExactEvmScheme as ExactServerScheme } from "@x402/evm/exact/server";
@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { Config } from "./config.js";
 import { usdgAbi } from "./contracts.js";
 import { LEASE_MS, type PaymentRow, type Store, type Transfer } from "./db/store.js";
+import { assertSearchable, findAuthorization } from "./events.js";
 import { selfHostedFacilitator } from "./facilitator.js";
 import type { GasSender } from "./gas.js";
 import type { PaymentState } from "./payment-state.js";
@@ -51,9 +52,17 @@ const FACILITATOR_TIMEOUT_MS = 30_000;
 const CONFIRMATION_TIMEOUT_MS = 20_000;
 /** Longer authorizations are refused, so that the fate of every payment is known within this time. */
 const MAX_VALIDITY_SECONDS = 900;
-const LOG_WINDOW = 9_000n;
 /** How far back to look for a payment that was taken before Kyro first saw it. About 3.5 hours at 0.12 seconds a block. */
 const MAX_LOOKBACK = 12n * LOG_WINDOW;
+/** How long housekeeping searches for one payment. A provider that takes 10 blocks at once needs 5 minutes for 9,000. */
+const SEARCH_MS = 6 * 60_000;
+/** The daily limit covers any time of this length, and not a day of the calendar. */
+const CAP_WINDOW_MS = 24 * 3_600_000;
+/** With money for fewer settlements than this at the present fee, a single operator takes no new payment. */
+const GAS_RESERVE = 10n;
+/** How long an answer about the gas wallet is good for. The reserve is far larger than what is spent in that time. */
+const GAS_CHECK_MS = 5_000;
+const HOLD_ON = "Do not sign a payment now, and try again later";
 /** How many payments one payer can have open without holding enough USDG for all of them. */
 const MAX_UNCOVERED = 10;
 
@@ -114,6 +123,11 @@ export class PaymentGate {
   /** Set if Kyro settles with its own gas wallet. */
   readonly #sender: GasSender | null;
   #ready: Promise<void> | null = null;
+  #gasSeen = 0;
+  #lastPause: string | null = null;
+  readonly #stopping = new AbortController();
+  /** The package with the functions that pay. */
+  readonly #client: string;
 
   constructor(
     readonly config: Config,
@@ -129,6 +143,7 @@ export class PaymentGate {
     this.#payTo = env.X402_PAY_TO as Address;
     const token = env.X402_FACILITATOR_TOKEN;
     this.enforced = env.X402_ENFORCE;
+    this.#client = config.single ? "kyro-x402" : "@kyro/core/pay";
     const own = this.enforced && env.X402_FACILITATOR_PRIVATE_KEY ? selfHostedFacilitator(config, env.X402_FACILITATOR_PRIVATE_KEY, chain, store, log) : null;
     this.#sender = own?.sender ?? null;
     const client = own
@@ -146,7 +161,13 @@ export class PaymentGate {
     this.#server = new x402ResourceServer(client).register(this.network, new ExactServerScheme());
   }
 
+  /** Ends searches that are under way. What they looked for stays open, and is looked for again. */
+  stop(): void {
+    this.#stopping.abort();
+  }
+
   async close(): Promise<void> {
+    this.stop();
     await this.#sender?.close();
     await this.decider.close();
   }
@@ -174,6 +195,7 @@ export class PaymentGate {
         this.#finalized(),
       ]),
     );
+    if (this.config.single) await this.#assertSearchable();
     if (actual !== expected) throw new KyroError("PAYMENT_ERROR", "USDG signing domain does not match X402_ASSET_NAME and X402_ASSET_VERSION");
     try {
       await this.#server.initialize();
@@ -181,6 +203,50 @@ export class PaymentGate {
     } catch (error) {
       throw new KyroError("UPSTREAM_UNAVAILABLE", `The x402 facilitator is unreachable or does not support exact payments on ${this.network}`, { cause: error });
     }
+  }
+
+  /** With some providers, a payment would be taken and never be found. */
+  async #assertSearchable(): Promise<void> {
+    try {
+      const { span, keepsState } = await assertSearchable(this.chain.client, this.config.chain.usdg, this.#payTo, { withinMs: CONFIRMATION_TIMEOUT_MS, signal: this.#stopping.signal });
+      if (span < LOG_WINDOW) this.log.warn({ blocksAtOnce: Number(span), keepsState }, `the provider of the chain searches ${span} blocks at once, so events are searched in parts${keepsState ? "" : ". It does not keep the state of old blocks either, so it can take minutes to find an interrupted payment"}`);
+    } catch (cause) {
+      throw new KyroError("UPSTREAM_UNAVAILABLE", `The provider of the chain cannot search ${LOG_WINDOW} blocks for events, so payments could not be confirmed`, { cause });
+    }
+  }
+
+  /**
+   * The limits of a single operator. Throws unless a new payment of this size may be taken now. What is on record already
+   * never comes through here, so it is finished and collected whatever the limits say.
+   */
+  async assertOpen(units: bigint): Promise<void> {
+    const { single, env } = this.config;
+    if (!single) return;
+    if (single.paused) throw new KyroError("PAYMENTS_PAUSED", `The operator has paused new payments. ${HOLD_ON}`);
+    if (units > single.maxPrice) throw new KyroError("PAYMENTS_PAUSED", `This call costs more than the operator allows for one payment. ${HOLD_ON}`);
+    if ((await this.store.takenSince(Date.now() - CAP_WINDOW_MS)) + units > single.dailyCap) throw this.#overCap();
+    if (Date.now() - this.#gasSeen < GAS_CHECK_MS) return;
+    const { balance, each } = await (this.#sender as GasSender).funds(BigInt(env.X402_MAX_SETTLEMENT_GAS));
+    if (balance < single.minGas || balance < each * GAS_RESERVE) throw new KyroError("PAYMENTS_PAUSED", `New payments are paused, because the wallet that submits them is low on ETH. ${HOLD_ON}`);
+    this.#gasSeen = Date.now();
+  }
+  #overCap = () => new KyroError("PAYMENTS_PAUSED", `The limit for all payments in 24 hours is reached. ${HOLD_ON}`);
+
+  /** Why not even the cheapest call can be paid for now. Null if it can. */
+  async pausedFor(): Promise<string | null> {
+    const cheapest = Object.values(this.config.prices).reduce((a, b) => (a < b ? a : b));
+    return this.assertOpen(cheapest).then(() => null, (error: unknown) => {
+      if (error instanceof KyroError && error.code === "PAYMENTS_PAUSED") return error.message;
+      throw error;
+    });
+  }
+
+  /** Tells the operator, once each time, that new payments stopped or go on. */
+  async watchLimits(): Promise<void> {
+    if (!this.config.single) return;
+    const why = await this.pausedFor();
+    if (why !== this.#lastPause) this.log[why ? "error" : "warn"]({ why }, why ? "new payments are paused" : "new payments are taken again");
+    this.#lastPause = why;
   }
 
   /** What a payment has to name to be taken here. */
@@ -207,6 +273,7 @@ export class PaymentGate {
   async #demand(input: Pick<PaidRequest, "units" | "url" | "description">, error: string): Promise<PaymentRequiredError> {
     await this.ready();
     await this.keepers?.ready();
+    await this.assertOpen(input.units);
     const accepts = await this.#requirements(input.units, this.#payTo);
     return new PaymentRequiredError(
       await this.#server.createPaymentRequiredResponse(accepts, { url: input.url, description: input.description, mimeType: "application/json" }, error),
@@ -239,7 +306,7 @@ export class PaymentGate {
   async open(input: PaidRequest): Promise<HeldPayment | null> {
     if (input.payment === undefined) {
       if (input.units === 0n) return null;
-      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createKyroPayment in @kyro/core/pay does this, and kyroExactScheme does it for the x402 library; see ${this.config.publicUrl}/llms.txt`);
+      throw await this.#demand(input, `This call costs ${amountFromUnits(input.units, 6).decimal} USDG. The payment nonce must be made from a secret retrieval nonce of your own, which you send with the payment. createKyroPayment in ${this.#client} does this, and kyroExactScheme does it for the x402 library; see ${this.config.publicUrl}/llms.txt`);
     }
     if (!this.enforced && !input.onlyRecorded && !(await this.store.findPayment({ authorizationKey: this.#identify(input.payment)?.key ?? "" }))) return null;
     const payload = input.payment as PaymentPayload;
@@ -254,7 +321,7 @@ export class PaymentGate {
     }
     const { retrievalNonce } = input;
     if (retrievalNonce === undefined || !hash32.test(retrievalNonce) || retrievalNonce === zeroHash || retrievalNonce === nonce)
-      throw new KyroError("INVALID_REQUEST", "A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce), once. The exact scheme of the x402 library sends none: register kyroExactScheme from @kyro/core/pay instead");
+      throw new KyroError("INVALID_REQUEST", `A paid request needs your own random retrieval nonce (0x and 64 lowercase hex digits, different from the payment nonce), once. The exact scheme of the x402 library sends none: register kyroExactScheme from ${this.#client} instead`);
 
     const authorizationKey = this.#key(payer, nonce);
     const signatureHash = hashSignature(signature);
@@ -288,6 +355,8 @@ export class PaymentGate {
       const [head, balance, spent] = await Promise.all([rpc(this.chain.client.getBlockNumber({ cacheTime: 0 })), this.#balance(payer), this.#isSpent({ asset: this.config.chain.usdg, payer, authorizationNonce: nonce })]);
       if (!spent && authorization.validBefore <= BigInt(Math.floor(Date.now() / 1000))) throw await refuse("The authorization has expired");
       if (!spent && balance < authorization.value) throw await refuse("The payer does not hold enough USDG");
+      // One that was taken already is not a new one, whatever the limits are now.
+      if (!spent) await this.assertOpen(input.units);
       const from = spent ? await this.#spentIn(payer, nonce, head) : head;
       if (from === null) throw new KyroError("PAYMENT_HELD", `This payment was used or cancelled too long ago to be served now. Ask the operator to look into authorization nonce ${nonce}`);
       const created = await this.store.claimPayment(
@@ -305,6 +374,16 @@ export class PaymentGate {
         if (open.count > MAX_UNCOVERED && open.units > balance) {
           await this.store.withdrawClaim(created.id, lease);
           throw await refuse("Too many payments by this payer are still open for the USDG it holds");
+        }
+        // Again, now that it counts itself, because others may have arrived at the same moment.
+        const { single } = this.config;
+        const over = single ? await this.store.takenSince(Date.now() - CAP_WINDOW_MS).then((taken) => taken > single.dailyCap, async (error) => {
+          await this.store.withdrawClaim(created.id, lease);
+          throw error;
+        }) : false;
+        if (over) {
+          await this.store.withdrawClaim(created.id, lease);
+          throw this.#overCap();
         }
       }
       if (created) return this.#admitted(this.#hold(created, payload, lease), false, true);
@@ -434,14 +513,9 @@ export class PaymentGate {
 
   /** The block in which an authorization was used or cancelled before Kyro first saw it. Null if that is too long ago. */
   async #spentIn(authorizer: Address, nonce: Hex, head: bigint): Promise<bigint | null> {
-    const { client } = this.chain;
-    for (let to = head; to >= 0n && head - to < MAX_LOOKBACK; to -= LOG_WINDOW) {
-      const range = { address: this.config.chain.usdg, abi: usdgAbi, args: { authorizer, nonce }, fromBlock: to >= LOG_WINDOW ? to - LOG_WINDOW + 1n : 0n, toBlock: to } as const;
-      const [used, cancelled] = await rpc(Promise.all([client.getContractEvents({ ...range, eventName: "AuthorizationUsed" }), client.getContractEvents({ ...range, eventName: "AuthorizationCanceled" })]));
-      const event = used[0] ?? cancelled[0];
-      if (event) return event.blockNumber;
-    }
-    return null;
+    const from = head >= MAX_LOOKBACK ? head - MAX_LOOKBACK + 1n : 0n;
+    const event = await findAuthorization(this.chain.client, { asset: this.config.chain.usdg, authorizer, nonce, from, to: head, first: "newest", notBefore: true, withinMs: CONFIRMATION_TIMEOUT_MS, signal: this.#stopping.signal });
+    return event?.blockNumber ?? null;
   }
 
   /**
@@ -486,7 +560,7 @@ export class PaymentGate {
     // A response that was lost is marked as finished without a look at the chain.
     if (row.finalizedAt !== null && row.failureReason === null && row.transactionHash) return { status: "charged_final", transactionHash: row.transactionHash, retry };
     const finalized = await this.#finalized();
-    const outcome = await this.#observe(row, finalized);
+    const outcome = await this.#observe(row, { known: finalized, withinMs: STATE_TIMEOUT_MS });
     switch (outcome.status) {
       case "paid":
         return { status: BigInt(outcome.blockNumber) <= finalized.number ? "charged_final" : "charged_not_final", transactionHash: outcome.transactionHash, retry };
@@ -596,7 +670,7 @@ export class PaymentGate {
   async #recheck(row: PaymentRow): Promise<PaymentRow> {
     if (row.finalizedAt !== null) return row;
     try {
-      const outcome = await this.#observe(row);
+      const outcome = await this.#observe(row, { hint: row.transactionHash });
       if (outcome.status === "paid" && outcome.transactionHash === row.transactionHash) return row;
       return await this.store.unsettle(row.id);
     } catch (error) {
@@ -609,7 +683,7 @@ export class PaymentGate {
   async #wait(row: PaymentRow, hint: Hex | null): Promise<Outcome> {
     const deadline = Date.now() + CONFIRMATION_TIMEOUT_MS;
     for (;;) {
-      const outcome = await this.#observe(row);
+      const outcome = await this.#observe(row, { hint });
       if (["paid", "void", "otherwise", "doomed"].includes(outcome.status) || Date.now() > deadline) return outcome;
       // Unspent although the named transaction is mined means that it was some other transaction.
       if (outcome.status === "unused" && !(hint && (await this.#isPending(hint)))) return outcome;
@@ -635,7 +709,7 @@ export class PaymentGate {
    * transfer made by this exact authorization has the agreed payer, recipient and amount. That it can never count takes
    * a finalized block, because it cannot be taken back once the payer has been told.
    */
-  async #observe(row: PaymentRow, known?: Finalized): Promise<Outcome> {
+  async #observe(row: PaymentRow, { known, hint, withinMs = CONFIRMATION_TIMEOUT_MS }: { known?: Finalized; hint?: string | null; withinMs?: number } = {}): Promise<Outcome> {
     const { client } = this.chain;
     await this.chain.assertChain();
     const [address, authorizer, nonce] = [row.asset as Address, row.payer as Address, row.authorizationNonce as Hex];
@@ -652,27 +726,20 @@ export class PaymentGate {
       // Block times only increase, so after a finalized one the token refuses it for ever.
       return expired(block) ? never("the authorization expired unused", (finalized) => finalized.number <= depth && expired(finalized)) : { status: "unused" };
     }
-    for (let from = BigInt(row.claimedAtBlock); from <= depth; from += LOG_WINDOW) {
-      const to = from + LOG_WINDOW - 1n;
-      const range = { address, abi: usdgAbi, args: { authorizer, nonce }, fromBlock: from, toBlock: to < depth ? to : depth } as const;
-      const [[used], [cancelled]] = await rpc(
-        Promise.all([client.getContractEvents({ ...range, eventName: "AuthorizationUsed" }), client.getContractEvents({ ...range, eventName: "AuthorizationCanceled" })]),
-      );
-      if (cancelled) return never("the payer cancelled the authorization", (finalized) => cancelled.blockNumber <= finalized.number);
-      if (!used) continue;
-      const receipt = await rpc(client.getTransactionReceipt({ hash: used.transactionHash }));
-      const match = matchPayment(receipt.logs, { asset: address, payer: authorizer, payTo: row.payTo as Address, amount: BigInt(row.amountUnits), authorizationNonce: nonce });
-      if (match) return { status: "paid", transactionHash: receipt.transactionHash, transferLogIndex: match.logIndex, blockNumber: receipt.blockNumber.toString() };
-      const [other] = authorizedTransfers(receipt.logs, address).filter((t) => t.authorizationNonce === nonce && isAddressEqual(t.authorizer, authorizer)).map((t) => t.transfer);
-      if (other && other.value > 0n && isAddressEqual(other.to, row.payTo as Address)) {
-        const reason = `the authorization sent ${other.value} units instead of ${row.amountUnits}, in ${receipt.transactionHash}`;
-        if (receipt.blockNumber > (known ?? (await this.#finalized())).number) return { status: "doomed", reason };
-        return { status: "otherwise", reason, paidUnits: other.value.toString(), transactionHash: receipt.transactionHash, transferLogIndex: other.logIndex, blockNumber: receipt.blockNumber.toString() };
-      }
-      return never(`the payer's nonce was spent on something else, in ${receipt.transactionHash}`, (finalized) => receipt.blockNumber <= finalized.number);
-    }
+    const event = await findAuthorization(client, { asset: address, authorizer, nonce, from: BigInt(row.claimedAtBlock), to: depth, first: "oldest", hint: hint as Hex | null | undefined, withinMs, signal: this.#stopping.signal });
     // Spent, but the event is not visible yet, for example on a lagging RPC node.
-    return { status: "confirming" };
+    if (!event) return { status: "confirming" };
+    if (event.kind === "cancelled") return never("the payer cancelled the authorization", (finalized) => event.blockNumber <= finalized.number);
+    const receipt = await rpc(client.getTransactionReceipt({ hash: event.transactionHash }));
+    const match = matchPayment(receipt.logs, { asset: address, payer: authorizer, payTo: row.payTo as Address, amount: BigInt(row.amountUnits), authorizationNonce: nonce });
+    if (match) return { status: "paid", transactionHash: receipt.transactionHash, transferLogIndex: match.logIndex, blockNumber: receipt.blockNumber.toString() };
+    const [other] = authorizedTransfers(receipt.logs, address).filter((t) => t.authorizationNonce === nonce && isAddressEqual(t.authorizer, authorizer)).map((t) => t.transfer);
+    if (other && other.value > 0n && isAddressEqual(other.to, row.payTo as Address)) {
+      const reason = `the authorization sent ${other.value} units instead of ${row.amountUnits}, in ${receipt.transactionHash}`;
+      if (receipt.blockNumber > (known ?? (await this.#finalized())).number) return { status: "doomed", reason };
+      return { status: "otherwise", reason, paidUnits: other.value.toString(), transactionHash: receipt.transactionHash, transferLogIndex: other.logIndex, blockNumber: receipt.blockNumber.toString() };
+    }
+    return never(`the payer's nonce was spent on something else, in ${receipt.transactionHash}`, (finalized) => receipt.blockNumber <= finalized.number);
   }
 
   /** Runs `check` on every row that `next` finds, several at a time. Each row is due once a round. */
@@ -731,9 +798,9 @@ export class PaymentGate {
     const row = await this.store.lease(id, lease);
     if (!row) return;
     try {
-      if (row.status === "prepared" || row.status === "settling") await this.#apply(row, await this.#observe(row, finalized));
+      if (row.status === "prepared" || row.status === "settling") await this.#apply(row, await this.#observe(row, { known: finalized, withinMs: SEARCH_MS }));
       else if (row.status === "claimed") {
-        const outcome = await this.#observe(row, finalized);
+        const outcome = await this.#observe(row, { known: finalized, withinMs: SEARCH_MS });
         if (outcome.status === "void" || outcome.status === "otherwise") await this.#apply(row, outcome);
         // Paid although no response was ready. The payer can still ask for one until a refund is due.
         if (outcome.status === "paid" && BigInt(outcome.blockNumber) <= finalized.number) await this.#apply(row, outcome);
@@ -745,7 +812,7 @@ export class PaymentGate {
 
   async #finalize(row: PaymentRow, finalized: Finalized): Promise<void> {
     await this.store.touchPayment(row.id);
-    const outcome = await this.#observe(row, finalized);
+    const outcome = await this.#observe(row, { known: finalized, hint: row.transactionHash, withinMs: SEARCH_MS });
     if (outcome.status === "void" || outcome.status === "otherwise") return void (await this.#apply(row, outcome));
     if (outcome.status !== "paid" || BigInt(outcome.blockNumber) > finalized.number) return void this.log.warn({ payment: row.id, status: outcome.status }, "a payment is no longer where it was confirmed");
     const { status: _, ...transfer } = outcome;
