@@ -6,6 +6,8 @@
 
 > **Before you edit:** all data here is demo data. Items in `[BRACKETS]` must be replaced with real product values. Tool names, response fields and Kyro screens are proposed, so match them to the shipped product. If any shot isn't a real capture, keep the **"Simulated demo"** tag on screen (section 9).
 
+> **Built version:** the rendered video is in `video/final/`, with source in `video/`. It differs from this plan in four ways: screen zoom is used only in Shot 2, there is no voiceover, the end card types "Point your agent at Kyro" instead of a URL, and it ends on the end card rather than an empty desktop.
+
 ---
 
 ## 1. Concept
