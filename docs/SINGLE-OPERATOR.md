@@ -29,7 +29,7 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 
 Remove `RPC_URL_FALLBACK`, which a free API needs and a paid one refuses. Keep `NODE_ENV=production`, `CHAIN_ID=4663`, `PUBLIC_API_URL` and `CORS_ORIGINS` as they are.
 
-Prices are 0.01 USDG, and 0.02 for `/v1/dex/liquidity`, unless `PRICE_…` says otherwise. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
+`/v1/normalize`, `/v1/wallet/state` and `/v1/tx/decode` cost 0.01 USDG each, unless `PRICE_…` says otherwise. `/v1/quote` and `/v1/dex/liquidity` are not offered in this mode: both use price data from Chainlink, and no licence to sell it is settled. They answer 404 before any payment is asked for or looked at, and they are missing from the MCP tools and the documents. No setting turns them on. That takes a change of `SINGLE_DISABLED` in `apps/api/src/config.ts`. `WITNESS_DATABASE_URL`, `KEEPER_URLS` and all that belongs to them must be empty.
 
 ### Contracts and checkpoints
 
@@ -43,6 +43,8 @@ Deploy them with [packages/contracts/README.md](../packages/contracts/README.md)
 The wallet that sends checkpoints needs a little ETH. While it has none, each run is skipped with a warning, and `/v1/oracle/info` says `"hasGas": false` under `checkpoints`. Once it has some, the next run commits everything not yet anchored.
 
 ### Quotes from Finnhub and Twelve Data
+
+Only an API without this mode has quotes. With `X402_MODE=single-operator` these two keys turn nothing on.
 
 `FINNHUB_API_KEY` and `TWELVE_DATA_API_KEY` go on the API service, never on the website. Each key alone turns its provider on: `source=finnhub`, `source=twelvedata` and `source=hybrid`, which compares it with the Chainlink price and adds `spreadBps`, `liquidityUsd` and `secUrl`. `/v1/oracle/info` lists the providers that are on under `sources.quotes`. For SEC documents, set `SEC_USER_AGENT` to a name and an email address, as the SEC asks.
 

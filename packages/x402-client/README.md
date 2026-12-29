@@ -2,30 +2,56 @@
 
 Pays [Kyro](https://kyroai.xyz) with USDG on Robinhood Chain, through an ordinary x402 v2 client, and checks what comes back.
 
-> **Kyro takes no payments on mainnet yet.** The API at kyroai.xyz is free and read-only, so there is nothing to pay for with this package today. `KYRO_API`, `KYRO_RECEIVING_WALLET` and `KYRO_PAID_SIGNER` below stand for values that Kyro will announce when paid calls start. Do not send USDG to an address that somebody else gives you for them.
+Kyro's paid API is open to everyone, in early access. No account and no API key is needed.
+
+| Request | Endpoint | Price |
+|---|---|---|
+| Wallet lookup | `GET /v1/wallet/state` | $0.01 |
+| Transaction lookup | `GET /v1/tx/decode` | $0.01 |
+| Normalize | `POST /v1/normalize` | $0.01 |
+
+During early access a daily limit applies to all payments together. To try Kyro without paying, use the free sandbox at [kyroai.xyz](https://kyroai.xyz/sandbox).
+
+## Install
+
+```sh
+npm install kyro-x402 @x402/fetch viem
+```
+
+## Pay for a request
 
 Kyro needs its own `exact` scheme, because the payment's nonce has to commit to a secret of yours. Only whoever has that secret can fetch the response. The scheme that comes with the x402 library picks a random nonce, and Kyro refuses it without a charge.
 
 ```ts
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { USDG, kyroExactScheme, verifyDirectResponse } from "kyro-x402";
+import { createPublicClient, http } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 
+// What you agree to. Keep it in your own configuration, and never take it from a response.
+const api = "https://kyro-mainnet-pay-production.up.railway.app";
+const payTo = "0x7025313D9E9944014330Fd26dBe4F65E213E6B4C";
+const signer = "0xE12EFD8F9Bc47A063c63Efb04D4ef220b29C0406";
 const network = "eip155:4663";
-// From the operator, over a way that you trust. Never from a response.
-const limits = { chainId: 4663, asset: USDG, maxAmount: 20_000n, payTo: KYRO_RECEIVING_WALLET, api: KYRO_API };
 
+const account = privateKeyToAccount(process.env.AGENT_PRIVATE_KEY as `0x${string}`);
 const client = new x402Client()
-  .setSpendControls({ allowedAssets: [{ network, asset: USDG, maxAmountPerPayment: "20000" }] })
-  .register(network, kyroExactScheme(account, limits));
-const response = await wrapFetchWithPayment(fetch, client)(`${KYRO_API}/v1/wallet/state?address=0x…`);
+  .setSpendControls({ allowedAssets: [{ network, asset: USDG, maxAmountPerPayment: "10000" }] })
+  // The most is 0.01 USDG for each call.
+  .register(network, kyroExactScheme(account, { chainId: 4663, asset: USDG, maxAmount: 10_000n, payTo, api }));
+const pay = wrapFetchWithPayment(fetch, client);
 
-const check = await verifyDirectResponse(await response.json(), publicClient, {
-  chainId: 4663, asset: USDG, payTo: KYRO_RECEIVING_WALLET, signer: KYRO_PAID_SIGNER, payer: account.address,
-});
+const response = await pay(`${api}/v1/wallet/state?address=0x…`);
+if (!response.ok) throw new Error(await response.text());
+const envelope = await response.json();
+
+// Check the signature, and the payment at your own provider of the chain.
+const chain = createPublicClient({ transport: http(process.env.RPC_URL) });
+const check = await verifyDirectResponse(envelope, chain, { chainId: 4663, asset: USDG, payTo, signer, payer: account.address });
 if (check.status !== "valid" || check.expired) throw new Error(check.reason ?? "expired");
 ```
 
-`publicClient` is viem's, at your own provider of the chain.
+The account needs USDG on Robinhood Chain and no ETH, because Kyro submits the payment and pays the gas. The same address and signer are in the [API documentation](https://kyroai.xyz/docs#payment). A plain transfer of USDG to the address buys nothing: only a signed x402 payment does.
 
 ## If something goes wrong
 

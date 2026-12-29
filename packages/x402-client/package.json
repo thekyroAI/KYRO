@@ -1,6 +1,6 @@
 {
   "name": "kyro-x402",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pays Kyro with an ordinary x402 client, and checks what comes back",
   "license": "MIT",
   "homepage": "https://kyroai.xyz",

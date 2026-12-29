@@ -120,8 +120,14 @@ describe("starting with a single operator", () => {
     expect(why).toMatch(/WITNESS_DATABASE_URL: required in production/);
     expect(why?.split("\n")).toHaveLength(3); // Nothing else is wrong.
   });
+  it("never offers what holds Chainlink data, and no setting changes that", () => {
+    const off = ["/v1/quote", "/v1/dex/liquidity"];
+    expect(loadConfig(valid).disabled).toEqual(off);
+    expect(loadConfig({ ...valid, PRICE_QUOTE: "0.02", PRICE_DEX: "0.01", X402_PAUSED: "true" }).disabled).toEqual(off);
+  });
   it("leaves the prices of every other installation alone", () => {
-    const { prices, single } = loadConfig({ NODE_ENV: "test" }, { localChain: true });
+    const { prices, single, disabled } = loadConfig({ NODE_ENV: "test" }, { localChain: true });
+    expect(disabled).toEqual([]);
     expect([single, prices["/v1/quote"], prices["/v1/dex/liquidity"], prices["/v1/wallet/state"]]).toEqual([null, 5_000n, 5_000n, 2_000n]);
   });
   it.each<[string, Record<string, string | undefined>, RegExp]>([
@@ -336,6 +342,74 @@ describe("a payment", () => {
   });
 });
 
+describe("an endpoint that is not offered", () => {
+  const OFF = [`/v1/quote?symbol=AAPL`, `/v1/dex/liquidity?token=${USDG}`];
+  const TOOLS = [["kyro_stock_quote", { symbol: "AAPL" }], ["kyro_dex_liquidity", { token: USDG }]] as const;
+  const rpcCall = async (on: Api, method: string, params: object) =>
+    ((await (await fetch(`${on.url}/mcp`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()) as any).result;
+
+  it.each(OFF)("asks for no payment and takes none: %s", async (where) => {
+    const from = await fresh();
+    const before = (await rows(api)).length;
+    // Also under /api, with input that would be refused, and with a payment that cannot be read.
+    for (const [url, headers] of [[where, {}], [`/api${where}`, {}], [where.split("?")[0], {}], [where, { "payment-signature": "nonsense" }]] as [string, Record<string, string>][]) {
+      const response = await fetch(api.url + url, { headers });
+      expect(response.headers.get("payment-required")).toBeNull();
+      const body = (await response.json()) as any;
+      if (headers["payment-signature"]) expect(response.status).toBe(400);
+      else expect([response.status, body.error.code]).toEqual([404, "NOT_FOUND"]);
+      expect(body).not.toHaveProperty("accepts");
+    }
+    // A good payment, made from the terms of an endpoint that is offered.
+    const payment = await sign(api, from);
+    const refused = await fetch(api.url + where, { headers: payment.headers });
+    expect([refused.status, refused.headers.get("payment-required"), refused.headers.get("payment-response")]).toEqual([404, null, null]);
+    expect((await refused.json()) as any).toMatchObject({ error: { code: "NOT_FOUND" }, payment: { status: "not_submitted" } });
+    expect((await rows(api)).length).toBe(before);
+    expect(await held(from.address)).toBe(1_000_000n);
+    // It was not used up.
+    expect((await fetch(api.url + path(), { headers: payment.headers })).status).toBe(200);
+    expect(await held(from.address)).toBe(1_000_000n - PRICE);
+  });
+
+  it.each(TOOLS)("is no tool over MCP either, with or without a payment: %s", async (name, args) => {
+    const from = await fresh();
+    const before = (await rows(api)).length;
+    expect((await rpcCall(api, "tools/list", {})).tools.map((tool: any) => tool.name).sort()).toEqual(["kyro_normalize", "kyro_oracle_info", "kyro_tx_decode", "kyro_verify_receipt", "kyro_wallet_state"]);
+    const { payload, retrievalNonce } = await sign(api, from);
+    for (const _meta of [{}, { "x402/payment": payload, "kyro/retrieval-nonce": retrievalNonce }]) {
+      const result = await rpcCall(api, "tools/call", { name, arguments: args, _meta });
+      expect(result.isError).toBe(true);
+      expect(result).not.toHaveProperty("structuredContent");
+      expect(JSON.parse(result.content[0].text).error.code).toBe("NOT_FOUND");
+    }
+    expect((await rows(api)).length).toBe(before);
+    expect(await held(from.address)).toBe(1_000_000n);
+  });
+
+  it("is not listed, and the other three cost 0.01 each", async () => {
+    const info = (await (await fetch(`${api.url}/v1/oracle/info`)).json()) as any;
+    expect(info.endpoints.map((e: any) => [e.path, e.price.decimal])).toEqual([["/v1/normalize", "0.01"], ["/v1/wallet/state", "0.01"], ["/v1/tx/decode", "0.01"]]);
+    expect([info.sources.quotes, info.sources.equitiesWithFeeds, info.sources.dex]).toEqual([null, [], null]);
+    // The shared format of responses, under `components`, still names every endpoint, because /v1/verify checks responses of any Kyro.
+    const { paths } = (await (await fetch(`${api.url}/openapi.json`)).json()) as any;
+    expect(Object.keys(paths).filter((one) => paths[one].post?.["x-price-usdg"] ?? paths[one].get?.["x-price-usdg"])).toEqual(["/v1/normalize", "/v1/wallet/state", "/v1/tx/decode"]);
+    for (const text of [JSON.stringify(paths), await (await fetch(`${api.url}/llms.txt`)).text()]) expect(text).not.toMatch(/\/v1\/quote|\/v1\/dex|kyro_stock_quote|kyro_dex_liquidity|chainlink|stock quote/i);
+    const normalize = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ format: "json", content: "[{\"a\":1}]" }) };
+    for (const [where, init] of [[path(), {}], [`/v1/tx/decode?hash=0x${"1".repeat(64)}`, {}], ["/v1/normalize", normalize]] as [string, RequestInit][]) {
+      const response = await fetch(api.url + where, init);
+      expect(response.status).toBe(402);
+      expect(decodePaymentRequiredHeader(response.headers.get("payment-required") as string).accepts.map((terms: any) => terms.amount)).toEqual(["10000"]);
+    }
+  });
+
+  it("stays off while payments are paused", async () => {
+    const one = await start({ X402_PAUSED: "true" });
+    for (const where of OFF) expect(await codeOf(await fetch(one.url + where))).toEqual([404, "NOT_FOUND"]);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
+  });
+});
+
 describe("the limits", () => {
   it("stop offers and payments at the daily limit, and still finish what is on record", async () => {
     const from = await fresh();
@@ -436,7 +510,13 @@ describe("the limits", () => {
     expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
     expect(await codeOf(await fetch(one.url + path(), { headers: late.headers }))).toEqual([503, "PAYMENTS_PAUSED"]);
     expect(await (await fetch(one.url + path(), { headers: done.headers })).text()).toBe(text);
-    expect((await fetch(one.url + path(), { headers: open.headers })).status).toBe(200);
+    // Right after a start the API looks at open payments itself, and says "retry shortly" while it does. Nothing else is waited for.
+    const collected = await vi.waitFor(async () => {
+      const response = await fetch(one.url + path(), { headers: open.headers });
+      if (response.status === 409) expect(await codeOf(response)).not.toEqual([409, "PAYMENT_IN_PROGRESS"]);
+      return response;
+    }, 4_000);
+    expect(collected.status).toBe(200);
     // Taken by somebody else in the meantime: the money is in, so the payer gets what it bought.
     await submit(late);
     expect((await fetch(one.url + path(), { headers: late.headers })).status).toBe(200);
@@ -582,6 +662,11 @@ describe("the free, read-only product", () => {
     const { payments } = (await (await fetch(`${free.url}/v1/oracle/info`)).json()) as any;
     expect(payments).toMatchObject({ enforced: false });
     expect(payments).not.toHaveProperty("mode");
+    // Nothing is switched off there.
+    const { endpoints, sources } = (await (await fetch(`${free.url}/v1/oracle/info`)).json()) as any;
+    expect(endpoints.map((e: any) => e.path)).toEqual(["/v1/normalize", "/v1/quote", "/v1/dex/liquidity", "/v1/wallet/state", "/v1/tx/decode"]);
+    expect([sources.quotes, sources.dex]).not.toContain(null);
+    for (const where of ["/v1/quote?symbol=AAPL", `/v1/dex/liquidity?token=${USDG}`]) expect(await (await fetch(free.url + where)).text()).not.toContain("not offered here");
     expect(await rows(free)).toHaveLength(0);
   });
 });

@@ -234,7 +234,7 @@ export class PaymentGate {
 
   /** Why not even the cheapest call can be paid for now. Null if it can. */
   async pausedFor(): Promise<string | null> {
-    const cheapest = Object.values(this.config.prices).reduce((a, b) => (a < b ? a : b));
+    const cheapest = (Object.entries(this.config.prices) as [EndpointPath, bigint][]).filter(([path]) => !this.config.disabled.includes(path)).map(([, price]) => price).reduce((a, b) => (a < b ? a : b));
     return this.assertOpen(cheapest).then(() => null, (error: unknown) => {
       if (error instanceof KyroError && error.code === "PAYMENTS_PAUSED") return error.message;
       throw error;

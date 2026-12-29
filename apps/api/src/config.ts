@@ -150,6 +150,8 @@ export interface Config {
   chain: ChainConfig;
   /** Base price of each endpoint, in USDG units. */
   prices: Record<EndpointPath, bigint>;
+  /** Endpoints that are not offered here. A call to one is refused before anything is read, and before any payment is asked for or looked at. */
+  disabled: readonly EndpointPath[];
   corsOrigins: string[];
   publicUrl: string;
   /** Set if one operator takes payments alone. Then every one of these limits applies. */
@@ -170,8 +172,10 @@ export interface SingleOperator {
 }
 /** What no setting can raise: more than this takes the witness, the keepers and a look at the code. */
 export const [MAX_PRICE_CEILING, DAILY_CAP_CEILING, MIN_GAS_FLOOR] = ["0.05", "25", "0.0001"] as const;
-/** What calls cost in this mode if nothing else is set. Each covers the fee of its own settlement. */
+/** What calls cost in this mode if nothing else is set, also those that are not offered yet. Each covers the fee of its own settlement. */
 const SINGLE_PRICES = { PRICE_NORMALIZE: "0.01", PRICE_QUOTE: "0.01", PRICE_DEX: "0.02", PRICE_WALLET: "0.01", PRICE_TX: "0.01" };
+/** Not sold in this mode, whatever the settings say: both use price data from Chainlink, and no licence covers selling it. */
+const SINGLE_DISABLED: readonly EndpointPath[] = ["/v1/quote", "/v1/dex/liquidity"];
 /** What belongs to the full design. Half of it would look like protection, and be none. */
 const FULL_ONLY = ["WITNESS_DATABASE_URL", "KEEPER_URLS", "CHECKER_URL", "CHECKER_TOKEN", "OPERATOR_LIST", "HISTORY_PRIVATE_KEY", "HISTORY_SIGNER_URL", "HISTORY_SIGNER_TOKEN"] as const;
 
@@ -383,6 +387,7 @@ export function loadConfig(source: Record<string, string | undefined>, { localCh
     corsOrigins,
     localOnly,
     single: isSingle ? { paused: env.X402_PAUSED, maxPrice: toUnits(env.X402_MAX_PRICE), dailyCap: toUnits(env.X402_DAILY_CAP), minGas: parseEther(env.X402_MIN_GAS_ETH) } : null,
+    disabled: isSingle ? SINGLE_DISABLED : [],
     publicUrl: env.PUBLIC_API_URL ?? `http://localhost:${env.PORT}`,
     prices: {
       "/v1/normalize": toUnits(env.PRICE_NORMALIZE),
