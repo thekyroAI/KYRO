@@ -6,7 +6,7 @@ const DATA = {
   "request": {
    "format": "csv",
    "template": "financial_table",
-   "observedAt": "2026-12-29T18:09:29Z",
+   "observedAt": "2026-12-29T18:25:37Z",
    "limit": 100,
    "maxAgeSeconds": 86400,
    "contentHash": "0xd0bf81a953dc513e2e30c78f2fcb0de12e210f4c36005c9376eed18ce5abf360"
@@ -17,15 +17,15 @@ const DATA = {
     "type": "inline",
     "role": "data",
     "locator": null,
-    "fetchedAt": "2026-12-29T18:09:29.896Z",
-    "observedAt": "2026-12-29T18:09:29.000Z",
+    "fetchedAt": "2026-12-29T18:25:37.937Z",
+    "observedAt": "2026-12-29T18:25:37.000Z",
     "maxAgeSeconds": 86400,
     "latencyMs": 0,
     "blockNumber": null,
     "contentHash": "0xd0bf81a953dc513e2e30c78f2fcb0de12e210f4c36005c9376eed18ce5abf360"
    }
   ],
-  "observedAt": "2026-12-29T18:09:29.000Z",
+  "observedAt": "2026-12-29T18:25:37.000Z",
   "maxAgeSeconds": 86400,
   "isStale": false,
   "data": {
@@ -84,14 +84,14 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0x490d53cdcae730f1dfa27db9abc15da36875fe61e62c4004906a6f99b802b4b5",
-   "nonce": "0xfbb0f91391aad1c1d07df786ef37b2895cde6127555d0371e22fc4c1f46d00ad",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0xf3f84c08a67bc17ab1ad7438300220a0bf56c06fe9cf29b17e75a6842943cd9a",
+   "nonce": "0xc640e4c0107e530322af42cde040c0933a3709f7c6028cb2b6752cc7f688732d",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:29Z",
-   "expiresAt": "2026-12-29T18:14:29Z",
-   "signature": "0xa31f219e2f348146e69d69e16fc721679cae4ba97983bc88deb81b317cf34bf94a3da8b74996737f10fe3b75e737a308d78aab4a34d27ec7ded5c57f0ac2b60d1b"
+   "issuedAt": "2026-12-29T18:25:38Z",
+   "expiresAt": "2026-12-29T18:30:38Z",
+   "signature": "0x43b7fe629c943013fa243890bcf2d7fe24043b4ed3c5bc78e83330dd96dec7b106ae0cee146a7944fa1211ad2765331d5622f3c1d035d33cb7008e6b2c53f43f1c"
   }
  },
  "xml": {
@@ -101,7 +101,7 @@ const DATA = {
   "request": {
    "format": "xml",
    "template": "financial_table",
-   "observedAt": "2026-12-29T18:09:29Z",
+   "observedAt": "2026-12-29T18:25:37Z",
    "limit": 100,
    "maxAgeSeconds": 86400,
    "contentHash": "0x268ff1ea82900545ed5481804ba087348945ea681a97a3e670735d317d642528"
@@ -112,15 +112,15 @@ const DATA = {
     "type": "inline",
     "role": "data",
     "locator": null,
-    "fetchedAt": "2026-12-29T18:09:29.914Z",
-    "observedAt": "2026-12-29T18:09:29.000Z",
+    "fetchedAt": "2026-12-29T18:25:38.670Z",
+    "observedAt": "2026-12-29T18:25:37.000Z",
     "maxAgeSeconds": 86400,
     "latencyMs": 0,
     "blockNumber": null,
     "contentHash": "0x268ff1ea82900545ed5481804ba087348945ea681a97a3e670735d317d642528"
    }
   ],
-  "observedAt": "2026-12-29T18:09:29.000Z",
+  "observedAt": "2026-12-29T18:25:37.000Z",
   "maxAgeSeconds": 86400,
   "isStale": false,
   "data": {
@@ -174,14 +174,14 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0x75492f7b587cccd61bd0a40ee4cc76931eedb682bc2c152efe91d8678fb4b52b",
-   "nonce": "0xe1b7c331dd491f9a5137cd22ddd9231f584fc22dadcaf2a524b821ee329129e7",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0x5fc33a3f97c3d1b29ae2b38ccf013981416db8b72468c7570760c30e25b8d29a",
+   "nonce": "0x88e424a36c4f34a46974e9a43e8c597279dd33d76fabf3fa802eb1ce74235972",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:29Z",
-   "expiresAt": "2026-12-29T18:14:29Z",
-   "signature": "0x5c6d2ec8a59ecf10f4764d79fbfb329eb78dfdcf139a2836820ef69b242145f4092a19e435ad7a583f1c89aec4ea1ecbf152b598af3ff50c75e5396d48aa1ff01b"
+   "issuedAt": "2026-12-29T18:25:38Z",
+   "expiresAt": "2026-12-29T18:30:38Z",
+   "signature": "0x44a15d0116f6dea1cc2c2d77cef5bc26a437a55244341ce760230fc2074bc7170724c158e714c1b62f2854471b975c8de1b0679e75bf88fd6e57bfd9f1118c071b"
   }
  },
  "api": {
@@ -191,7 +191,7 @@ const DATA = {
   "request": {
    "format": "json",
    "template": "financial_table",
-   "observedAt": "2026-12-29T18:09:29Z",
+   "observedAt": "2026-12-29T18:25:37Z",
    "limit": 100,
    "maxAgeSeconds": 86400,
    "contentHash": "0xe5b19ba5170e5a7db51ffb3e70835c9e4ca1987462b143b01fc0cac233f9c81c"
@@ -202,15 +202,15 @@ const DATA = {
     "type": "inline",
     "role": "data",
     "locator": null,
-    "fetchedAt": "2026-12-29T18:09:29.925Z",
-    "observedAt": "2026-12-29T18:09:29.000Z",
+    "fetchedAt": "2026-12-29T18:25:38.937Z",
+    "observedAt": "2026-12-29T18:25:37.000Z",
     "maxAgeSeconds": 86400,
     "latencyMs": 0,
     "blockNumber": null,
     "contentHash": "0xe5b19ba5170e5a7db51ffb3e70835c9e4ca1987462b143b01fc0cac233f9c81c"
    }
   ],
-  "observedAt": "2026-12-29T18:09:29.000Z",
+  "observedAt": "2026-12-29T18:25:37.000Z",
   "maxAgeSeconds": 86400,
   "isStale": false,
   "data": {
@@ -259,14 +259,14 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0xc1324bfdc484e47a12d106817f76b3c4da7e9801bb643c83dd75eb3799d9f7db",
-   "nonce": "0x5fa6d0ec722f7cf182cba1c0256e5946d74102f9b3bf2be8ce058c88a21b170f",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0x55d941cca837692a55d76b649683ea28ed73a34732117432dac4a72749bd620f",
+   "nonce": "0x74f31b36a62464540f3412308e6765f3ae510868bca3023159b6dafab6aa0ba7",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:29Z",
-   "expiresAt": "2026-12-29T18:14:29Z",
-   "signature": "0x24b5a1c7c80dd19cef6a9175843a8e167b78ffa60ad491d41a389346f5c83f8f1f9b8899092665ce8de43b53a12a279c8346ad9c65f5a8283fa73e7565a4a58e1b"
+   "issuedAt": "2026-12-29T18:25:38Z",
+   "expiresAt": "2026-12-29T18:30:38Z",
+   "signature": "0x4c01a2c1a0b56294de27cd848e7f76b5ce6d2c0bca4f1d32cff13e6946d63f697af4dac9391ac3ce7ecf31ef019b333af1488b51e8e87c8a42510677dc2559351b"
   }
  },
  "quote": {
@@ -283,11 +283,11 @@ const DATA = {
     "type": "onchain",
     "role": "data",
     "locator": "https://robinhoodchain.blockscout.com/address/0x6B22A786bAa607d76728168703a39Ea9C99f2cD0",
-    "fetchedAt": "2026-12-29T18:09:30.099Z",
+    "fetchedAt": "2026-12-29T18:25:39.345Z",
     "observedAt": "2026-12-29T17:23:30.000Z",
     "maxAgeSeconds": 86400,
-    "latencyMs": 165,
-    "blockNumber": "149243278",
+    "latencyMs": 135,
+    "blockNumber": "149251887",
     "contentHash": null
    }
   ],
@@ -328,14 +328,14 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0xe3077c2188de46ffcd62ec5987ed99e6ed4561038857bd0f85e0e7f35274573d",
-   "nonce": "0x8c5c3bdcdb39695a731abe7c1f7b8b45363aa9cb8f5c91019d429a52c5a9e28d",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0x6ab1ecb4dc2f3f1dd8aa07bdbc672895accc0d70bbec12b474aee70d3daae6f9",
+   "nonce": "0x8ecf1b5c90436646955297099cd967267dbdf8f7e0c696ce551189670c073292",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:30Z",
-   "expiresAt": "2026-12-29T18:14:30Z",
-   "signature": "0x0656a925e9f2846da60a7859342b8c365c1e08349f99dc302e30a60d5168f6927c579e51ed538a8858a0c1d7f57f066c61522e7c6fef9cde5a72bf1d05c8d26b1b"
+   "issuedAt": "2026-12-29T18:25:39Z",
+   "expiresAt": "2026-12-29T18:30:39Z",
+   "signature": "0x04e56da53d35b7e1e2d9c96935c0a19b85ebe49aa9c888044d85ff678226ff9c2c46812ae009da1bca7ec377d0a4e3514d8f3f29ec1aa8e5a2af8879c85c25e51c"
   }
  },
  "dex": {
@@ -353,15 +353,15 @@ const DATA = {
     "type": "onchain",
     "role": "data",
     "locator": "https://robinhoodchain.blockscout.com/token/0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9",
-    "fetchedAt": "2026-12-29T18:09:30.474Z",
-    "observedAt": "2026-12-29T18:09:29.000Z",
+    "fetchedAt": "2026-12-29T18:25:39.890Z",
+    "observedAt": "2026-12-29T18:25:39.000Z",
     "maxAgeSeconds": 120,
-    "latencyMs": 365,
-    "blockNumber": "149243278",
+    "latencyMs": 311,
+    "blockNumber": "149251889",
     "contentHash": null
    }
   ],
-  "observedAt": "2026-12-29T18:09:29.000Z",
+  "observedAt": "2026-12-29T18:25:39.000Z",
   "maxAgeSeconds": 120,
   "isStale": false,
   "data": {
@@ -456,23 +456,23 @@ const DATA = {
      "pool": "0xAae0d815EE56e4092a5E5C2911E676Fea50B2d6D",
      "feePips": 500,
      "type": "concentrated",
-     "tick": 217934,
+     "tick": 217925,
      "reserves": {
       "token": {
-       "decimal": "111.593967216791233353",
-       "units": "111593967216791233353",
+       "decimal": "108.48355555184043715",
+       "units": "108483555551840437150",
        "decimals": 18
       },
       "pair": {
-       "decimal": "44676.308654",
-       "units": "44676308654",
+       "decimal": "45745.220243",
+       "units": "45745220243",
        "decimals": 6
       }
      },
      "activeLiquidity": "119672676377733028",
      "price": {
-      "decimal": "343.305580284570486323",
-      "units": "343305580284570486323",
+      "decimal": "343.636479926727820053",
+      "units": "343636479926727820053",
       "decimals": 18
      }
     },
@@ -682,8 +682,8 @@ const DATA = {
     "venue": "uniswap-v3",
     "pool": "0xAae0d815EE56e4092a5E5C2911E676Fea50B2d6D",
     "price": {
-     "decimal": "343.305580284570486323",
-     "units": "343305580284570486323",
+     "decimal": "343.636479926727820053",
+     "units": "343636479926727820053",
      "decimals": 18
     },
     "basis": "deepest_pair_balance"
@@ -696,10 +696,10 @@ const DATA = {
      "decimals": 8
     },
     "observedAt": "2026-12-29T17:23:30.000Z",
-    "deviationBps": 11
+    "deviationBps": 21
    },
    "coverage": "Uniswap v2 pairs, v3 pools at 4 standard fee tiers, and v4 pools at 4 standard keys without hooks. Aero Slipstream and volatile pools. Ramses v3, volatile classic and DLMM pools. Stable-curve pools are not read.",
-   "blockNumber": "149243278"
+   "blockNumber": "149251889"
   },
   "validation": {
    "status": "passed",
@@ -716,14 +716,14 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0x7060ca49db69ebea756fcd6040083c6ae3e3a511ba76f483eb5988e8e0d79337",
-   "nonce": "0xe517ad819d21dda61ceac91da968770eb420e4ba32f9b2c2f43bf30b532c6fff",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0x71626312e9c920afc1e509069223e01b529196eb5d03cdbe1ac22e95a67180fd",
+   "nonce": "0x3c3314a08c4030eff8f77e595256d85bfddda8fab769dbb1dc94e0a5904ab6fe",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:30Z",
-   "expiresAt": "2026-12-29T18:14:30Z",
-   "signature": "0x465c90e9fe7a42e3ffbbfbf588a629d70e4b7a44098e9792a45add5caf5cfc533cfacf70d45f65fc455c944e24b37eb67687e9fc46e326180150c8c0356471ef1c"
+   "issuedAt": "2026-12-29T18:25:39Z",
+   "expiresAt": "2026-12-29T18:30:39Z",
+   "signature": "0x1fab982d055fda6eb9ef1f89c0f51b48c357409813dd9d54bc0e78223c7b2e135845f6208b993f88c377220ed7ea18c26c11193c2530a47755a51fb4dc209d491c"
   }
  },
  "wallet": {
@@ -740,15 +740,15 @@ const DATA = {
     "type": "onchain",
     "role": "data",
     "locator": "https://robinhoodchain.blockscout.com/address/0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73",
-    "fetchedAt": "2026-12-29T18:09:30.577Z",
-    "observedAt": "2026-12-29T18:09:29.000Z",
+    "fetchedAt": "2026-12-29T18:25:41.309Z",
+    "observedAt": "2026-12-29T18:25:40.000Z",
     "maxAgeSeconds": 120,
-    "latencyMs": 95,
-    "blockNumber": "149243283",
+    "latencyMs": 1149,
+    "blockNumber": "149251895",
     "contentHash": null
    }
   ],
-  "observedAt": "2026-12-29T18:09:29.000Z",
+  "observedAt": "2026-12-29T18:25:40.000Z",
   "maxAgeSeconds": 120,
   "isStale": false,
   "data": {
@@ -759,8 +759,8 @@ const DATA = {
    "native": {
     "symbol": "ETH",
     "balance": {
-     "decimal": "31946.016078812783955519",
-     "units": "31946016078812783955519",
+     "decimal": "31949.749275572815729331",
+     "units": "31949749275572815729331",
      "decimals": 18
     }
    },
@@ -792,8 +792,8 @@ const DATA = {
    ],
    "tokenCoverage": "USDG, WETH, configured Stock Tokens and requested tokens; other holdings are not listed",
    "recentActivity": {
-    "fromBlock": "149233284",
-    "toBlock": "149243283",
+    "fromBlock": "149241896",
+    "toBlock": "149251895",
     "count": 0,
     "transactionCount": 0,
     "incoming": 0,
@@ -801,7 +801,7 @@ const DATA = {
     "transfers": []
    },
    "activityCoverage": "Transfers of the tokens above and of every configured token in the latest 10000 blocks, at most 25 listed. Transfers of ETH, other tokens and failed transactions are not included",
-   "blockNumber": "149243283",
+   "blockNumber": "149251895",
    "explorerUrl": "https://robinhoodchain.blockscout.com/address/0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"
   },
   "validation": {
@@ -815,29 +815,29 @@ const DATA = {
   },
   "attestation": {
    "chainId": 4663,
-   "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "payloadHash": "0x62cfdc190f3e12b4d26ffd626e7ce57f264004d828af03823ee9d8f1eaec51a7",
-   "nonce": "0xdd491e3857ff2d4e6267b5020bfcac1932d3501afc8960e786918fff0f4486bf",
+   "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "payloadHash": "0xc5187f4cc2d62a4736774b25b2052c6eadb92c655a02d9eb6ef654fde3191e9e",
+   "nonce": "0xc014ead94955237a155efbaabe7e2084c8af57f64a772ac4d8480d752378fbf5",
    "paymentTransactionHash": null,
    "paymentAuthorizationNonce": null,
-   "issuedAt": "2026-12-29T18:09:30Z",
-   "expiresAt": "2026-12-29T18:14:30Z",
-   "signature": "0x57bf6354abebfae1775deb4dcc0ac95efecd19160021b5178a4af25c7907326d329e3509ad5fef6507a97330772a6861134edfb7c5ede9a35be0013facfeb1ac1c"
+   "issuedAt": "2026-12-29T18:25:41Z",
+   "expiresAt": "2026-12-29T18:30:41Z",
+   "signature": "0xc7d2ad57cba80248de9c0c1ea3221fec462d94ff30cefb86ac78468a5dec84907bbc930837bae10116daf90ca82fa364c5b28660ee43cdfcd54fe925d8ed982e1c"
   }
  },
  "receipt": {
-  "id": "9cfe8cf2-37ea-4f57-844c-b8abd486e325",
+  "id": "a89c0ea4-db21-4c46-8ffb-bd1b2e68164f",
   "endpoint": "/v1/quote",
   "sourceType": "onchain",
   "transport": "rest",
-  "payloadHash": "0xe3077c2188de46ffcd62ec5987ed99e6ed4561038857bd0f85e0e7f35274573d",
-  "nonce": "0x8c5c3bdcdb39695a731abe7c1f7b8b45363aa9cb8f5c91019d429a52c5a9e28d",
-  "signer": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-  "signature": "0x0656a925e9f2846da60a7859342b8c365c1e08349f99dc302e30a60d5168f6927c579e51ed538a8858a0c1d7f57f066c61522e7c6fef9cde5a72bf1d05c8d26b1b",
-  "issuedAt": "2026-12-29T18:09:30.000Z",
-  "expiresAt": "2026-12-29T18:14:30.000Z",
+  "payloadHash": "0x6ab1ecb4dc2f3f1dd8aa07bdbc672895accc0d70bbec12b474aee70d3daae6f9",
+  "nonce": "0x8ecf1b5c90436646955297099cd967267dbdf8f7e0c696ce551189670c073292",
+  "signer": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+  "signature": "0x04e56da53d35b7e1e2d9c96935c0a19b85ebe49aa9c888044d85ff678226ff9c2c46812ae009da1bca7ec377d0a4e3514d8f3f29ec1aa8e5a2af8879c85c25e51c",
+  "issuedAt": "2026-12-29T18:25:39.000Z",
+  "expiresAt": "2026-12-29T18:30:39.000Z",
   "isStale": false,
-  "latencyMs": 171,
+  "latencyMs": 148,
   "payment": {
    "status": "not_paid"
   },
@@ -848,10 +848,10 @@ const DATA = {
    "valid": true,
    "expired": false,
    "staleNow": false,
-   "recoveredSigner": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "claimedSigner": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "expectedSigner": "0x2BA15f5ed4f63B8f41cA5b2F8e983B044c5bd89C",
-   "computedPayloadHash": "0xe3077c2188de46ffcd62ec5987ed99e6ed4561038857bd0f85e0e7f35274573d",
+   "recoveredSigner": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "claimedSigner": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "expectedSigner": "0x557295FC4692cD14a7D79f624b711502e998Bb7b",
+   "computedPayloadHash": "0x6ab1ecb4dc2f3f1dd8aa07bdbc672895accc0d70bbec12b474aee70d3daae6f9",
    "checks": {
     "schema": true,
     "payloadHash": true,
@@ -867,7 +867,7 @@ const DATA = {
    "expired": false,
    "stale": false
   },
-  "receiptId": "9cfe8cf2-37ea-4f57-844c-b8abd486e325",
+  "receiptId": "a89c0ea4-db21-4c46-8ffb-bd1b2e68164f",
   "paymentReceipt": {
    "status": "not_paid"
   },

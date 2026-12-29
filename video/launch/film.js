@@ -95,23 +95,21 @@ function translate(t) { // sources on the left, one schema on the right
     `<div class="t m" style="left:490px;top:104px;font-size:38px;transform:translateY(-50%) translateX(${(1 - spring(u)) * -60}px);opacity:${cl(u, 0, .1)}">${esc(s.hot)}</div>`;
   const e = s.env, L = [
     ['{', 0], [`  "schemaVersion": "${e.schemaVersion}",`], [`  "sourceType": "${e.sourceType}",`], ['  "data": { …'], [null], ['  },'], [`  "isStale": ${e.isStale},`],
-    [`  "validation": { "status": "${e.validation.status}" },`], [`  "attestation": { "signature": "0x…" }`], ['}']];
+    [`  "validation": { "status": "${e.validation.status}" },`], [`  "attestation": { "signature": "${short(e.attestation.signature)}" }`], ['}']];
   L.forEach(([l], j) => { const y = 188 + j * 54, first = cl(t, STEP(0) + j * .045, STEP(0) + j * .045 + .12);
     if (l !== null) h += T(490, y, l, 35, `opacity:${first}`, 'm');
     else h += `<div class="m" style="left:556px;top:${y - 31}px;height:62px;line-height:58px;padding:0 20px;white-space:pre;font-weight:700;font-size:37px;border-radius:14px;background:${LIME};border:4px solid ${INK};transform-origin:0 50%;transform:scale(${k});opacity:${cl(u, .08, .14)}">${esc(s.val)}</div>`; });
   return h;
 }
-// Signed by a local copy of Kyro with a test key, so the video calls these two an example.
-const EX = x => `<div class="m" style="left:${x}px;top:24px;font-size:24px;font-weight:700;padding:5px 13px 7px;border-radius:99px;border:3px solid ${INK}">example</div>`;
 function checks(t) {
   const u = t - CHECK, rows = [['Decimals', `${Q.data.price.units} → ${Q.data.price.decimal}`], ['Staleness', `"isStale": ${Q.isStale}`], ['Schema', `"${Q.schemaVersion}" · ${Q.validation.status}`]];
   let h = `<div style="left:790px;top:0;width:5px;height:${H - BAR}px;background:${INK}"></div>`;
   rows.forEach(([a, b], i) => { const y = 128 + i * 236, s = spring(u - .05 - i * .08);
     h += `<div style="left:0;top:${y}px;width:790px;height:0;transform:translateX(${(1 - s) * -80}px)">${T(150, -30, a, 62)}${T(150, 38, b, 31, `opacity:${cl(t, CT[i], CT[i] + .1)}`, 'm')}</div>` + check(t, 82, y, 44, CT[i]) + (i < 2 ? `<div style="left:0;top:${y + 116}px;width:790px;height:4px;background:${INK}"></div>` : ''); });
-  if (t > RESP) h += pop(t, 1206, 196, `${T(30, 48, 'Signed response', 42)}${EX(358)}<div style="left:0;right:0;top:90px;height:4px;background:${INK}"></div>` +
-    [`"issuedAt": "${A.issuedAt}"`, `"signature": "${short(A.signature, 12, 6)}"`, `"chainId": ${A.chainId}`].map((l, i) => T(30, 132 + i * 54, l, 31, '', 'm')).join(''), RESP, { cls: 'card', css: 'width:740px;height:296px;', twist: 6, dy: 60 });
-  h += tag(t, 1440, 304, 'SIGNED', 56, STAMP, { rot: -6, twist: 30, css: 'box-shadow:0 0 0 5px #fff;' });
-  if (t > RCPT) h += pop(t, 1206, 548, `${T(30, 48, 'Receipt', 42)}${EX(196)}<div style="left:0;right:0;top:90px;border-top:4px dashed ${INK}"></div>` +
+  if (t > RESP) h += pop(t, 1206, 196, `${T(30, 48, 'Signed response', 42)}<div style="left:0;right:0;top:90px;height:4px;background:${INK}"></div>` +
+    [`"issuedAt": "${A.issuedAt}"`, `"signature": "${short(A.signature, 12, 6)}"`, `"signer": "${short(A.signer, 8, 6)}"`].map((l, i) => T(30, 132 + i * 54, l, 31, '', 'm')).join(''), RESP, { cls: 'card', css: 'width:740px;height:296px;', twist: 6, dy: 60 });
+  h += tag(t, 1430, 82, 'SIGNED', 56, STAMP, { rot: 7, twist: 30, css: 'box-shadow:0 0 0 5px #fff;' });
+  if (t > RCPT) h += pop(t, 1206, 548, `${T(30, 48, 'Receipt', 42)}<div style="left:0;right:0;top:90px;border-top:4px dashed ${INK}"></div>` +
     [['endpoint', R.endpoint], ['payload hash', short(R.payloadHash, 10, 8)], ['issued', R.issuedAt.replace('.000', '')]].map(([a, b], i) => T(30, 134 + i * 54, a, 31, `color:${MUTE}`, 'm') + T(300, 134 + i * 54, b, 31, '', 'm')).join(''), RCPT, { cls: 'card', css: 'width:740px;height:300px;', twist: -8, rot: -1.5, dy: 160 }) + (t > RCPT + .4 ? check(t, 1530, 452, 27, RCPT + .4) : '');
   return h;
 }
