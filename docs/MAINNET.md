@@ -65,6 +65,8 @@ Build `Dockerfile.website` with `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_KYRO_SIGN
 
 On Vercel there is no Dockerfile. Make a project of its own, with root directory `apps/web`, files outside it included, Node 22 and production branch `claude/adoring-bell-kuzaf7`. `apps/web/vercel.json` has the rest. Set these for Production only: `KYRO_MAINNET_WEBSITE=true`, `NEXT_PUBLIC_CHAIN_ID=4663`, `NEXT_PUBLIC_FREE=true`, `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_KYRO_SIGNER`. A build with one of them missing or wrong is refused. Then add the website's address to `CORS_ORIGINS` of the API, or browsers cannot read its answers.
 
+The website sends requests for the API on to `NEXT_PUBLIC_API_URL` with a 307, which keeps their method and body: `/api/*` without the `/api` prefix, `/openapi.json`, `/llms.txt`, `/health`, and `/mcp` for machines (a POST, or an `Accept` without `text/html`). A browser that opens `/mcp` still gets the page. To send them to another address, set `KYRO_API_REDIRECT_URL` on the website's server.
+
 ## 5. Watch it
 
 | Watch | Every | Tell somebody if |
