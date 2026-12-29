@@ -1,8 +1,18 @@
 {
   "name": "kyro-x402",
   "version": "0.1.0",
-  "private": true,
   "description": "Pays Kyro with an ordinary x402 client, and checks what comes back",
+  "license": "MIT",
+  "homepage": "https://kyroai.xyz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thekyroAI/KYRO.git",
+    "directory": "packages/x402-client"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "type": "module",
   "main": "./dist/x402-client/src/index.js",
   "types": "./dist/x402-client/src/index.d.ts",
