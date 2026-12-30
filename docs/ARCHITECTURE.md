@@ -172,7 +172,7 @@ Each keeper has a **journal**: a chain of entries in which one payment has one o
 | --- | --- | --- |
 | `claimed` | Seen and genuine. No payload yet | Reads the source. If the payment was taken meanwhile, it is not taken again |
 | `prepared` | Exact payload saved | Settles, then signs the saved payload |
-| `settling` | May have been submitted | Asks the chain first, and submits again only if the authorization is unspent |
+| `settling` | May have been submitted. With a single operator, a payment for which nothing was sent, or whose transfer failed, goes back to `prepared` | Asks the chain first, and submits again only if the authorization is unspent |
 | `settled` | Paid and confirmed | Signs the saved payload |
 | `signed` | Response saved | Returns the saved response |
 | `paid_otherwise` | A finalized block shows that the authorization sent Kyro another amount than was agreed. Money came in, so it is not void, and nothing is delivered or decided | 409, with `payment.status` `charged_final` |

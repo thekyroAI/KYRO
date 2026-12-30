@@ -11,7 +11,7 @@ import { usdgAbi } from "./contracts.js";
 import { LEASE_MS, type PaymentRow, type Store, type Transfer } from "./db/store.js";
 import { assertSearchable, findAuthorization } from "./events.js";
 import { selfHostedFacilitator } from "./facilitator.js";
-import type { GasSender } from "./gas.js";
+import { type GasSender, authorizationKey as submissionKey } from "./gas.js";
 import type { PaymentState } from "./payment-state.js";
 import { type Decider, PAYMENT_TIMEOUT_SECONDS, type Registration, type Standing } from "./witness.js";
 
@@ -125,6 +125,7 @@ export class PaymentGate {
   #ready: Promise<void> | null = null;
   #gasSeen = 0;
   #lastPause: string | null = null;
+  #turn: Promise<unknown> = Promise.resolve();
   readonly #stopping = new AbortController();
   /** The package with the functions that pay. */
   readonly #client: string;
@@ -217,7 +218,8 @@ export class PaymentGate {
 
   /**
    * The limits of a single operator. Throws unless a new payment of this size may be taken now. What is on record already
-   * never comes through here, so it is finished and collected whatever the limits say.
+   * never comes through here, so it is finished and collected whatever these say. The daily limit alone is looked at again
+   * in settle(), because only what may have been submitted counts for it.
    */
   async assertOpen(units: bigint): Promise<void> {
     const { single, env } = this.config;
@@ -229,6 +231,31 @@ export class PaymentGate {
     const { balance, each } = await (this.#sender as GasSender).funds(BigInt(env.X402_MAX_SETTLEMENT_GAS));
     if (balance < single.minGas || balance < each * GAS_RESERVE) throw new KyroError("PAYMENTS_PAUSED", `New payments are paused, because the wallet that submits them is low on ETH. ${HOLD_ON}`);
     this.#gasSeen = Date.now();
+  }
+
+  /**
+   * Saves that a payment is going to be submitted, and says whether that is over the daily limit of a single operator. It
+   * is saved and counts before the total is looked at, so of any that arrive together, also at two instances, the last one
+   * saved sees all others. Here they take turns, so that they do not refuse each other while there is room for some.
+   */
+  async #reserve({ id }: PaymentRow, lease: string): Promise<{ row: PaymentRow; over: boolean }> {
+    const { single } = this.config;
+    if (!single) return { row: await this.store.markSettling(id), over: false };
+    const next = this.#turn.then(async () => {
+      const row = await this.store.markSettling(id);
+      const over = (await this.store.takenSince(Date.now() - CAP_WINDOW_MS)) > single.dailyCap;
+      if (over) await this.#uncount(row, lease);
+      return { row, over };
+    });
+    this.#turn = next.catch(() => {});
+    return next;
+  }
+  /** What became of the transactions that our own gas wallet sent for a payment. */
+  #fateOf = ({ payer, authorizationNonce }: PaymentRow) => (this.#sender as GasSender).fate(submissionKey(payer, authorizationNonce), this.config.env.X402_CONFIRMATIONS);
+  /** Once a payment that did not arrive cannot be taken by anything that was sent for it, it stops counting. A retry has to pass the limit again. */
+  async #uncount(row: PaymentRow, lease: string, fates = ["none", "failed"]): Promise<void> {
+    if (!this.config.single || !fates.includes(await this.#fateOf(row))) return;
+    await this.store.unmarkSettling(row.id, lease, submissionKey(row.payer, row.authorizationNonce));
   }
   #overCap = () => new KyroError("PAYMENTS_PAUSED", `The limit for all payments in 24 hours is reached. ${HOLD_ON}`);
 
@@ -374,16 +401,6 @@ export class PaymentGate {
         if (open.count > MAX_UNCOVERED && open.units > balance) {
           await this.store.withdrawClaim(created.id, lease);
           throw await refuse("Too many payments by this payer are still open for the USDG it holds");
-        }
-        // Again, now that it counts itself, because others may have arrived at the same moment.
-        const { single } = this.config;
-        const over = single ? await this.store.takenSince(Date.now() - CAP_WINDOW_MS).then((taken) => taken > single.dailyCap, async (error) => {
-          await this.store.withdrawClaim(created.id, lease);
-          throw error;
-        }) : false;
-        if (over) {
-          await this.store.withdrawClaim(created.id, lease);
-          throw this.#overCap();
         }
       }
       if (created) return this.#admitted(this.#hold(created, payload, lease), false, true);
@@ -599,19 +616,26 @@ export class PaymentGate {
   /**
    * Collects a prepared payment and proves onchain that it arrived. Submitting the same authorization again is safe,
    * because the token accepts it once. Returns the row as settled, signed or void, and throws while that is unknown.
+   *
+   * A single operator's daily limit is enforced here, right before anything is submitted: see #reserve(). One that was not
+   * submitted after all, or failed, stops counting, and has to pass here again.
    */
-  async settle({ row: held, payload }: HeldPayment): Promise<PaymentRow> {
+  async settle({ row: held, payload, lease }: HeldPayment): Promise<PaymentRow> {
     let row = held.status === "settled" ? await this.#recheck(held) : held;
     if (!["prepared", "settling"].includes(row.status)) return row;
     let reason = "";
     let outcome: Outcome = { status: "unused" };
+    let over = false;
     try {
       // An earlier attempt may have moved the money. The chain says so before anything is sent again.
       const submitted = row.status === "settling";
-      if (!submitted) row = await this.store.markSettling(row.id);
-      if (submitted || !this.enforced) outcome = await this.#wait(row, null);
+      if (!submitted) ({ row, over } = await this.#reserve(row, lease));
+      // Over the limit, somebody else may still have submitted it. Then the money is in, and the payer gets what it bought.
+      if (submitted || !this.enforced || over) outcome = await this.#wait(row, null);
       if (outcome.status === "unused" && !this.enforced) throw this.#notCollecting(row);
-      if (outcome.status === "unused") {
+      // One that may still be mined passed the limit when it was sent, and nothing can take it back.
+      if (outcome.status === "unused" && this.config.single && submitted && (await this.#fateOf(row)) !== "open") ({ row, over } = await this.#reserve(row, lease));
+      if (outcome.status === "unused" && !over) {
         let hint: Hex | null = null;
         try {
           await this.ready();
@@ -635,6 +659,8 @@ export class PaymentGate {
     }
     const resolved = await this.#apply(row, outcome);
     if (resolved) return resolved;
+    if (outcome.status === "unused" || outcome.status === "doomed") await this.#uncount(row, lease).catch((err) => this.log.warn({ err, payment: row.id }, "a payment that failed still counts for the daily limit, until it is looked at again"));
+    if (outcome.status === "unused" && over) throw this.#overCap();
     if (outcome.status === "doomed")
       throw new KyroError("PAYMENT_ERROR", `It looks as if ${outcome.reason}. This is certain only once the chain has finalized it, which can take 20 minutes or more. A retry with the same payment then says so, or delivers the response if the payment did arrive`);
     if (outcome.status === "void") throw heldError(row);
@@ -798,8 +824,13 @@ export class PaymentGate {
     const row = await this.store.lease(id, lease);
     if (!row) return;
     try {
-      if (row.status === "prepared" || row.status === "settling") await this.#apply(row, await this.#observe(row, { known: finalized, withinMs: SEARCH_MS }));
-      else if (row.status === "claimed") {
+      if (row.status === "prepared" || row.status === "settling") {
+        const outcome = await this.#observe(row, { known: finalized, withinMs: SEARCH_MS });
+        await this.#apply(row, outcome);
+        // While it can be spent, not one without any transaction: a request that was held up could still be about to send it.
+        if (row.status === "settling" && outcome.status === "unused") await this.#uncount(row, lease, ["failed"]);
+        if (row.status === "settling" && outcome.status === "doomed") await this.#uncount(row, lease);
+      } else if (row.status === "claimed") {
         const outcome = await this.#observe(row, { known: finalized, withinMs: SEARCH_MS });
         if (outcome.status === "void" || outcome.status === "otherwise") await this.#apply(row, outcome);
         // Paid although no response was ready. The payer can still ask for one until a refund is due.

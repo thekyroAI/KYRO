@@ -181,6 +181,22 @@ export class GasSender {
     }
   }
 
+  /**
+   * Whether a payment can still be taken by what was sent for it. `failed`: everything was mined at least `confirmations`
+   * deep and took nothing. A deeper reorganization would make it pending again, see finalize().
+   */
+  async fate(authorization: string, confirmations: number): Promise<"none" | "failed" | "open"> {
+    const rows = await this.store.gasOf(authorization);
+    if (!rows.length) return "none";
+    if (rows.some(({ status, minedHash }) => !minedHash || !["mined", "final"].includes(status))) return "open";
+    const head = await rpc(this.chain.client.getBlockNumber({ cacheTime: 0 }));
+    for (const hash of new Set(rows.map((row) => row.minedHash as string))) {
+      const receipt = await this.#receipt([{ hash }]);
+      if (!receipt || receipt.blockNumber + BigInt(confirmations - 1) > head || paid(receipt, { authorization })) return "open";
+    }
+    return "failed";
+  }
+
   /** Looks at mined transactions once their block is finalized. One that a reorganization undid is sent again. */
   async finalize(finalized: bigint): Promise<void> {
     this.watch();

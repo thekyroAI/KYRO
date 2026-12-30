@@ -22,7 +22,7 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `DATABASE_URL` | Postgres, `sslmode=verify-full` | One database for this API alone, with backups |
 | `RPC_URL` | Your own provider | It must search at least 10 blocks for events with one request. Otherwise no payment is offered. See below for one that takes fewer than 9,000 |
 | `CLIENT_IP_HEADER` | `x-real-ip` on Railway | |
-| `X402_DAILY_CAP` | 5 USDG, at most 25 | All payments together, in any 24 hours |
+| `X402_DAILY_CAP` | 5 USDG, at most 25 | All payments together that came in or may still, in any 24 hours |
 | `X402_MAX_PRICE` | 0.02 USDG, at most 0.05 | No price may be over it |
 | `X402_MIN_GAS_ETH` | 0.0005, at least 0.0001 | New payments stop below this, and below ten settlements at the present fee |
 | `X402_PAUSED` | `false` | `true` stops new payments. Those on record are still finished |
@@ -39,7 +39,9 @@ Alchemy's free plan takes 10 blocks for each search. The API notices this by its
 
 Run one instance, and keep it running: an API that sleeps does not finish interrupted payments.
 
-When a limit is reached, calls get HTTP 503 with `PAYMENTS_PAUSED` instead of an offer, `/health` says `"payments": "paused"`, and the log has one error. A payment that is on record already is never stopped by a limit.
+When a limit is reached, calls get HTTP 503 with `PAYMENTS_PAUSED` instead of an offer, `/health` says `"payments": "paused"`, and the log has one error. A payment that was submitted or taken is never stopped by a limit.
+
+The daily limit counts a payment from the moment before the API submits it, and looks at the total before anything is sent. A signed payment that was never submitted does not count, so nobody can use up the limit without paying. If its request failed, a retry with the same payment has to fit into the limit then. One whose transfer failed stops counting once that is `X402_CONFIRMATIONS` deep. A payment that somebody submitted without the API cannot be stopped by any limit; it is answered, and counts.
 
 ## Payments without an answer
 

@@ -254,6 +254,40 @@ describe.each([["sqlite", () => openStore(":memory:")], ["postgres", pgStore]] a
     expect(await store.findPayment({ id: b.id })).toMatchObject({ status: "prepared" });
     await store.close();
   });
+  it("counts for the daily limit what was taken or may be, and not what was only promised", async () => {
+    const store = await open();
+    const { id, lease } = await claimed(store);
+    const units = () => store.takenSince(0);
+    const status = async () => (await store.findPayment({ id }))?.status;
+    const gas = (nonce: number) => ({ hash: `0x${nonce}`, wallet: "0xw", nonce, attempt: 0, authorization: "0xp:1", payer: "0xp", raw: "0x" });
+    expect(await units()).toBe(0n);
+    await store.preparePayment(id, content());
+    expect(await units()).toBe(0n);
+    await store.markSettling(id);
+    expect(await units()).toBe(5000n);
+    // Not by somebody else, and not while it may be mined.
+    await store.unmarkSettling(id, "someone else", "0xp:1");
+    expect(await status()).toBe("settling");
+    await store.saveGas(gas(1));
+    for (const open of ["pending", "lost"] as const) {
+      await store.markGas("0xw", 1, open, null);
+      await store.unmarkSettling(id, lease as string, "0xp:1");
+      expect([await status(), await units()]).toEqual(["settling", 5000n]);
+    }
+    await store.markGas("0xw", 1, "mined", "0x1");
+    await store.unmarkSettling(id, lease as string, "0xp:1");
+    expect([await status(), await units()]).toEqual(["prepared", 0n]);
+    // A reorganization put the transfer back in line.
+    await store.markGas("0xw", 1, "pending", null);
+    expect(await units()).toBe(5000n);
+    await store.markGas("0xw", 1, "final", "0x1");
+    expect(await units()).toBe(0n);
+    await store.markSettling(id);
+    await store.markSettled(id, transfer());
+    await store.unmarkSettling(id, lease as string, "0xp:1");
+    expect([await status(), await units(), await store.takenSince(Date.now() + 1)]).toEqual(["settled", 5000n, 0n]);
+    await store.close();
+  });
   it("checks each payment once its block is finalized, and undoes one that is gone", async () => {
     const store = await open();
     const [a, b] = [await settled(store, "1", { ...transfer("0x1"), blockNumber: "9" }), await settled(store, "2", { ...transfer("0x2"), blockNumber: "10" })];

@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type CanonicalEnvelope, createChain, randomNonce, signAttestation, verifyDirectResponse } from "@kyro/core";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
-import { type Hex, getAddress, parseEther, toHex } from "viem";
+import { eq } from "drizzle-orm";
+import { type Hex, getAddress, parseEther, parseSignature, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type LoadOptions, loadConfig } from "../src/config.js";
@@ -16,6 +17,8 @@ import { SingleRefunds } from "../src/single-refunds.js";
 import { type Api, type Chain, POSTGRES, USDG, accounts, key, onPostgres, postgresFor, signPayment, startApi, startChain } from "./harness.js";
 
 const PRICE = 10_000n;
+/** A daily limit of a single payment. */
+const ROOM_FOR_ONE = { X402_MAX_PRICE: "0.01", PRICE_DEX: "0.01", X402_DAILY_CAP: "0.01" };
 const { payer, stranger, deployer } = accounts;
 /** Receives the payments and pays the refunds. An ordinary wallet here, a multisig in production. */
 const treasury = privateKeyToAccount(key(77));
@@ -266,7 +269,7 @@ describe("a payment", () => {
     });
     const failed = await fetch(one.url + path(), { headers: payment.headers });
     const body = (await failed.json()) as any;
-    expect([failed.status, body.error.code, body.payment.status]).toEqual([502, "PAYMENT_ERROR", "may_be_charged"]);
+    expect([failed.status, body.error.code, body.payment.status]).toEqual([502, "PAYMENT_ERROR", "not_submitted"]);
     expect(await held(from.address)).toBe(1_000_000n);
     dry.mockRestore();
     await chain.test.setBalance({ address: accounts.facilitator.address, value: balance });
@@ -448,12 +451,13 @@ describe("the limits", () => {
     expect(taken).toBeLessThanOrEqual(30_000n);
     expect(BigInt(answers.filter((r) => r.status === 200).length) * PRICE).toBe(taken);
     expect(answers.every((r) => [200, 503].includes(r.status))).toBe(true);
-    // Those that gave up leave nothing behind.
-    expect(BigInt((await rows(one)).length) * PRICE).toBe(taken);
+    // They do not refuse each other while there is room, and those that gave up take none.
+    expect(taken).toBe(30_000n);
+    expect(await one.store.takenSince(0)).toBe(taken);
   });
 
-  it("count a payment that can still be taken, and forget one that never was", async () => {
-    const one = await start({ X402_DAILY_CAP: "0.02" });
+  it("do not count a payment that was never submitted, and forget it once it has expired", async () => {
+    const one = await start({ ...ROOM_FOR_ONE });
     const from = await fresh();
     const [failing, next] = [await sign(one, from, path(), 60), await sign(one, from)];
     const read = vi.spyOn(one.service.chain.client, "multicall").mockRejectedValue(new Error("source down"));
@@ -461,15 +465,16 @@ describe("the limits", () => {
     expect((await fetch(one.url + path(), { headers: failing.headers })).status).toBeGreaterThanOrEqual(500);
     read.mockRestore();
     block.mockRestore();
-    // No response, no charge. But whoever has seen it could still submit it.
+    // No response, no charge. It stays on record, because whoever has seen it could still submit it.
     expect((await rowOf(one, failing.nonce)).status).toBe("claimed");
-    expect(await one.store.takenSince(0)).toBe(PRICE);
+    expect(await one.store.takenSince(0)).toBe(0n);
     expect((await fetch(one.url + path(), { headers: next.headers })).status).toBe(200);
     expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
     await chain.test.increaseTime({ seconds: 61 });
     await settle(one);
+    expect(await rowOf(one, failing.nonce)).toBeUndefined();
     expect(await one.store.takenSince(0)).toBe(PRICE);
-    expect((await fetch(one.url + path())).status).toBe(402);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
   });
 
   it("stop new payments while the gas wallet is low, and before it is empty", async () => {
@@ -668,5 +673,248 @@ describe("the free, read-only product", () => {
     expect([sources.quotes, sources.dex]).not.toContain(null);
     for (const where of ["/v1/quote?symbol=AAPL", `/v1/dex/liquidity?token=${USDG}`]) expect(await (await fetch(free.url + where)).text()).not.toContain("not offered here");
     expect(await rows(free)).toHaveLength(0);
+  });
+});
+
+describe("the daily limit and payments that are never charged", () => {
+  const missing = (i: number) => `/v1/tx/decode?hash=0x${(i + 1).toString(16).padStart(64, "0")}`;
+  const pay = async (on: Api, { headers }: { headers: Record<string, string> }, where = path()) => codeOf(await fetch(on.url + where, { headers }));
+  const states = async (on: Api) => (await rows(on)).map((row) => row.status).sort();
+  const several = async (n: number, make: () => Promise<Awaited<ReturnType<typeof sign>>>) => {
+    const all = [];
+    for (let i = 0; i < n; i++) all.push(await make());
+    return all;
+  };
+  /** The sources fail until the returned function is called. */
+  const sourcesFail = (on: Api) => {
+    const spies = (["multicall", "getBalance"] as const).map((name) => vi.spyOn(on.service.chain.client, name).mockRejectedValue(new Error("source down")));
+    return () => spies.forEach((spy) => spy.mockRestore());
+  };
+  const cancel = async (from: Awaited<ReturnType<typeof fresh>>, nonce: Hex) => {
+    const signature = await from.signTypedData({
+      domain: { name: "Global Dollar", version: "1", chainId: 4663, verifyingContract: USDG }, types: { CancelAuthorization: [{ name: "authorizer", type: "address" }, { name: "nonce", type: "bytes32" }] },
+      primaryType: "CancelAuthorization", message: { authorizer: from.address, nonce },
+    });
+    const { r, s, v } = parseSignature(signature);
+    await chain.send("MockUSDG", "MockUSDG", USDG, "cancelAuthorization", [from.address, nonce, Number(v), r, s], stranger);
+  };
+
+  it("abandoned claims use up nothing, however many there are", async () => {
+    const one = await start({ X402_DAILY_CAP: "0.05" });
+    for (let i = 0; i < 20; i++) expect(await pay(one, await sign(one, await fresh(PRICE), missing(i)), missing(i))).toEqual([404, "NOT_FOUND"]);
+    expect(await states(one)).toEqual(Array(20).fill("claimed"));
+    expect(await one.store.takenSince(0)).toBe(0n);
+    expect(((await (await fetch(`${one.url}/health`)).json()) as any).payments).toBe("ready");
+    expect((await pay(one, await sign(one, await fresh())))[0]).toBe(200);
+    expect(await one.store.takenSince(0)).toBe(PRICE);
+  });
+
+  it("claims kept for later cannot be used to get past the limit, and one that was refused works once there is room", async () => {
+    const one = await start({ X402_DAILY_CAP: "0.03" });
+    const kept = await several(10, async () => sign(one, await fresh(), path(), 600));
+    const restore = sourcesFail(one);
+    for (const payment of kept) expect((await pay(one, payment))[0]).toBeGreaterThanOrEqual(500);
+    restore();
+    expect(await one.store.takenSince(0)).toBe(0n);
+    const before = await held(treasury.address);
+    const answers = await Promise.all(kept.map(async (payment) => ({ payment, response: await fetch(one.url + path(), { headers: payment.headers }) })));
+    expect((await held(treasury.address)) - before).toBe(30_000n);
+    const refused = answers.filter(({ response }) => response.status !== 200);
+    expect(refused).toHaveLength(7);
+    for (const { response } of refused) expect([response.status, (await response.json()) as any]).toMatchObject([503, { error: { code: "PAYMENTS_PAUSED" }, payment: { status: "not_submitted" } }]);
+    // Again and again, one by one: still nothing.
+    for (const { payment } of refused) expect(await pay(one, payment)).toEqual([503, "PAYMENTS_PAUSED"]);
+    expect(await one.store.takenSince(0)).toBe(30_000n);
+    expect((await held(treasury.address)) - before).toBe(30_000n);
+    // A day later for those that were taken.
+    for (const { payment } of answers.filter(({ response }) => response.status === 200)) await one.store.db.update(one.store.t.payments).set({ createdAt: Date.now() - 24 * 3_600_000 - 1000 }).where(eq(one.store.t.payments.authorizationNonce, payment.nonce));
+    expect((await pay(one, refused[0]!.payment))[0]).toBe(200);
+    expect((await held(treasury.address)) - before).toBe(40_000n);
+  });
+
+  it("holds for two instances with one database", async () => {
+    const DATABASE_URL = database();
+    const [one, two] = [await start({ X402_DAILY_CAP: "0.03", DATABASE_URL }), await start({ X402_DAILY_CAP: "0.03", DATABASE_URL })];
+    const payments = await several(10, async () => sign(one, await fresh()));
+    const before = await held(treasury.address);
+    await Promise.all(payments.map((payment, i) => pay(i % 2 ? one : two, payment)));
+    const taken = (await held(treasury.address)) - before;
+    expect(taken).toBeLessThanOrEqual(30_000n);
+    expect(await one.store.takenSince(0)).toBe(taken);
+  });
+
+  it("the same payment sent many times at once counts once", async () => {
+    const one = await start({ X402_DAILY_CAP: "0.02" });
+    const from = await fresh();
+    const payment = await sign(one, from);
+    const answers = await Promise.all(Array.from({ length: 10 }, () => pay(one, payment)));
+    expect(answers.some(([status]) => status === 200)).toBe(true);
+    expect(answers.every(([status]) => status === 200 || status === 409)).toBe(true);
+    expect([await held(from.address), await one.store.takenSince(0)]).toEqual([1_000_000n - PRICE, PRICE]);
+    expect((await pay(one, payment))[0]).toBe(200);
+    expect(await one.store.takenSince(0)).toBe(PRICE);
+  });
+
+  it("invalid payments leave no record and count for nothing", async () => {
+    const one = await start({ ...ROOM_FOR_ONE });
+    const from = await fresh();
+    const good = await sign(one, from);
+    const change = (edit: (inner: any) => void) => {
+      const payload = structuredClone(good.payload);
+      edit(payload.payload);
+      return { headers: headersOf({ payload, retrievalNonce: good.retrievalNonce }) };
+    };
+    const late = await sign(one, from, path(), 1);
+    await chain.test.mine({ blocks: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    const bad = [
+      change((inner) => (inner.signature = `0x${"11".repeat(65)}`)), change((inner) => (inner.authorization.value = "1")), change((inner) => (inner.authorization.nonce = randomNonce())),
+      change((inner) => (inner.authorization.to = stranger.address)), await sign(one, await fresh(PRICE - 1n)), late,
+    ];
+    for (const payment of bad) expect((await fetch(one.url + path(), { headers: payment.headers })).status).toBe(402);
+    expect([await rows(one), await one.store.takenSince(0)]).toEqual([[], 0n]);
+    expect((await pay(one, good))[0]).toBe(200);
+  });
+
+  it("one that fails before anything is sent stops counting, and a retry has to pass the limit again", async () => {
+    const one = await start({ ...ROOM_FOR_ONE });
+    const from = await fresh();
+    const payment = await sign(one, from, path(), 600);
+    // The wallet is emptied while the source is read.
+    const real = one.store.preparePayment.bind(one.store);
+    const prepare = vi.spyOn(one.store, "preparePayment").mockImplementation(async (...args) => {
+      await chain.test.setBalance({ address: from.address, value: 10n ** 18n });
+      await payBack(stranger.address, 1_000_000n, from);
+      return real(...args);
+    });
+    const failed = (await (await fetch(one.url + path(), { headers: payment.headers })).json()) as any;
+    prepare.mockRestore();
+    expect([failed.error.code, failed.payment.status]).toEqual(["PAYMENT_ERROR", "not_submitted"]);
+    expect([(await rowOf(one, payment.nonce)).status, await one.store.takenSince(0)]).toEqual(["prepared", 0n]);
+    // Somebody else takes the room, and then the wallet is filled again.
+    expect((await pay(one, await sign(one, await fresh())))[0]).toBe(200);
+    await chain.send("MockUSDG", "MockUSDG", USDG, "mint", [from.address, 1_000_000n]);
+    expect(await pay(one, payment)).toEqual([503, "PAYMENTS_PAUSED"]);
+    expect(await held(from.address)).toBe(1_000_000n);
+    expect(await one.store.takenSince(0)).toBe(PRICE);
+  });
+
+  it("one that was sent counts until it has failed deep enough", async () => {
+    const one = await start({ ...ROOM_FOR_ONE, X402_CONFIRMATIONS: "5" });
+    const from = await fresh();
+    await chain.test.setBalance({ address: from.address, value: 10n ** 18n });
+    const payment = await sign(one, from, path(), 600);
+    const { client } = one.service.chain;
+    const real = client.sendRawTransaction.bind(client);
+    // The wallet is emptied after the simulation and before the transfer is mined.
+    vi.spyOn(client, "sendRawTransaction").mockImplementationOnce(async (args) => {
+      await payBack(stranger.address, 1_000_000n, from);
+      return real(args);
+    });
+    expect((await pay(one, payment))[0]).toBe(502);
+    expect(await one.store.gasOf(`${from.address}:${payment.nonce}`.toLowerCase())).toHaveLength(1);
+    expect([(await rowOf(one, payment.nonce)).status, await one.store.takenSince(0)]).toEqual(["settling", PRICE]);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
+    // Nobody comes back for it. Housekeeping finds that it failed.
+    await chain.test.mine({ blocks: 5 });
+    await one.service.maintain();
+    expect([(await rowOf(one, payment.nonce)).status, await one.store.takenSince(0)]).toEqual(["prepared", 0n]);
+    expect((await fetch(one.url + path())).status).toBe(402);
+  });
+
+  it("one that may still be mined keeps its place, whoever asks", async () => {
+    const one = await start({ ...ROOM_FOR_ONE });
+    const from = await fresh();
+    const payment = await sign(one, from, path(), 600);
+    const send = vi.spyOn(one.service.chain.client, "sendRawTransaction").mockRejectedValue(new Error("the node is down"));
+    const answer = fetch(one.url + path(), { headers: payment.headers });
+    await vi.waitFor(async () => expect(await one.store.gasOf(`${from.address}:${payment.nonce}`.toLowerCase())).toHaveLength(1), 4_000);
+    await settle(one);
+    expect([(await rowOf(one, payment.nonce)).status, await one.store.takenSince(0)]).toEqual(["settling", PRICE]);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
+    expect(await pay(one, payment)).toEqual([409, "PAYMENT_IN_PROGRESS"]);
+    send.mockRestore();
+    expect((await answer).status).toBe(200);
+    expect([await held(from.address), await one.store.takenSince(0)]).toEqual([1_000_000n - PRICE, PRICE]);
+  }, 30_000);
+
+  it("one that somebody else submitted is answered although the limit is reached, and counts from then on", async () => {
+    const one = await start({ X402_DAILY_CAP: "0.02" });
+    const [claimed, prepared] = await several(2, async () => sign(one, await fresh(), path(), 600));
+    const restore = sourcesFail(one);
+    expect((await pay(one, claimed!))[0]).toBeGreaterThanOrEqual(500);
+    restore();
+    vi.spyOn(one.store, "markSettling").mockRejectedValueOnce(new Error("crash"));
+    expect((await pay(one, prepared!))[0]).toBe(502);
+    expect(await states(one)).toEqual(["claimed", "prepared"]);
+    for (let i = 0; i < 2; i++) expect((await pay(one, await sign(one, await fresh())))[0]).toBe(200);
+    expect(await pay(one, prepared!)).toEqual([503, "PAYMENTS_PAUSED"]);
+    for (const payment of [claimed!, prepared!]) {
+      await submit(payment);
+      expect((await pay(one, payment))[0]).toBe(200);
+    }
+    expect(await one.store.takenSince(0)).toBe(40_000n);
+  });
+
+  // From here on the clock of the chain is ahead, so payments need more time.
+  it("a crash right before the transfer is sent keeps its place, until it has expired for good", async () => {
+    const DATABASE_URL = database();
+    let one = await start({ ...ROOM_FOR_ONE, DATABASE_URL });
+    const from = await fresh();
+    const payment = await sign(one, from, path(), 200);
+    const real = one.store.markSettling.bind(one.store);
+    vi.spyOn(one.store, "markSettling").mockImplementation(async (id) => {
+      await real(id);
+      throw new Error("crash");
+    });
+    expect((await pay(one, payment))[0]).toBe(502);
+    vi.restoreAllMocks();
+    await one.close();
+    one = await start({ ...ROOM_FOR_ONE, DATABASE_URL });
+    await settle(one);
+    expect([await states(one), await one.store.takenSince(0)]).toEqual([["settling"], PRICE]);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
+    await chain.test.increaseTime({ seconds: 201 });
+    await settle(one);
+    expect([await states(one), await one.store.takenSince(0)]).toEqual([["void"], 0n]);
+    expect((await fetch(one.url + path())).status).toBe(402);
+    expect(await held(from.address)).toBe(1_000_000n);
+  });
+
+  it.each(["is cancelled", "expires"])("one that %s while its source is read stops counting before that is final", async (how) => {
+    const one = await start({ ...ROOM_FOR_ONE });
+    const from = await fresh();
+    await chain.test.setBalance({ address: from.address, value: 10n ** 18n });
+    const payment = await sign(one, from, path(), 400);
+    const real = one.store.preparePayment.bind(one.store);
+    vi.spyOn(one.store, "preparePayment").mockImplementationOnce(async (...args) => {
+      if (how === "expires") await chain.test.increaseTime({ seconds: 401 });
+      else await cancel(from, payment.nonce);
+      await chain.test.mine({ blocks: 1 });
+      return real(...args);
+    });
+    // The finalized block is far behind.
+    const { client } = one.service.chain;
+    const block = client.getBlock.bind(client);
+    vi.spyOn(client, "getBlock").mockImplementation(((args: any) => (args?.blockTag === "finalized" ? block({ blockNumber: 1n }) : block(args))) as never);
+    expect(await pay(one, payment)).toEqual([502, "PAYMENT_ERROR"]);
+    await one.service.maintain();
+    expect([(await rowOf(one, payment.nonce)).status, await one.store.takenSince(0)]).toEqual(["prepared", 0n]);
+    expect(await held(from.address)).toBe(1_000_000n);
+  });
+
+  it("only payments that were taken use it up", async () => {
+    const one = await start({ X402_DAILY_CAP: "0.03" });
+    for (let i = 0; i < 3; i++) {
+      expect((await pay(one, await sign(one, await fresh(PRICE), missing(i), 800), missing(i)))[0]).toBe(404);
+      expect((await pay(one, await sign(one, await fresh(), path(), 800)))[0]).toBe(200);
+      expect(await one.store.takenSince(0)).toBe(PRICE * BigInt(i + 1));
+    }
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
+    // Neither expiry nor finality frees what was taken.
+    await chain.test.increaseTime({ seconds: 1_000 });
+    await settle(one);
+    expect([await states(one), await one.store.takenSince(0)]).toEqual([["signed", "signed", "signed"], 30_000n]);
+    expect(await codeOf(await fetch(one.url + path()))).toEqual([503, "PAYMENTS_PAUSED"]);
   });
 });

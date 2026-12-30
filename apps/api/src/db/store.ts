@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Client, TransactionMode } from "@libsql/client";
-import { type SQL, and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
+import { type SQL, and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, notInArray, or, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type { Pool, PoolClient } from "pg";
 import * as pgSchema from "./schema.pg.js";
@@ -257,13 +257,19 @@ export class Store {
   }
 
   /**
-   * What payments first seen since then have brought in or still can, in USDG units. One that a finalized block showed to
-   * be impossible does not count. Several requests may each see the payment of the other and give up, but never overlook it.
+   * What payments first seen since then have brought in, or could because Kyro may have submitted them, in USDG units.
+   * One that is only `claimed` or `prepared` does not count, because nothing that was sent can take it: whoever signs
+   * payments that are never charged must not use up the limit for everybody. It counts from `settling` on, which is saved
+   * before the total is looked at and before anything is submitted. So several requests may each see the payment of the
+   * other and give up, but never overlook it. A reorganization can put a failed transfer back in line, and then that counts.
    */
   async takenSince(since: number): Promise<bigint> {
-    const { payments } = this.t;
+    const { payments, gasTransactions: g } = this.t;
+    const underWay = this.db.select({ authorization: g.authorization }).from(g).where(eq(g.status, "pending"));
+    // As gas.ts names it.
+    const again = and(eq(payments.status, "prepared"), inArray(sql`lower(${payments.payer} || ':' || ${payments.authorizationNonce})`, underWay));
     const [taken] = await this.db.select({ units: sql<string | null>`cast(sum(cast(coalesce(${payments.paidUnits}, ${payments.amountUnits}) as numeric)) as text)` })
-      .from(payments).where(and(gt(payments.createdAt, since), ne(payments.status, "void")));
+      .from(payments).where(and(gt(payments.createdAt, since), or(notInArray(payments.status, ["claimed", "prepared", "void"]), again)));
     return BigInt(taken?.units ?? 0);
   }
 
@@ -334,6 +340,17 @@ export class Store {
   /** Saved before the facilitator is contacted, so a crash can never hide that money may have moved. */
   async markSettling(id: string): Promise<PaymentRow> {
     return this.#current(id, await this.#move(this.db, id, ["prepared"], { status: "settling" }));
+  }
+
+  /**
+   * Takes back `markSettling` for a payment that cannot be taken by anything that was sent for it, so that it no longer
+   * counts as money that may come in. Only for whoever holds its lease, and never while a transaction for it may be mined.
+   */
+  async unmarkSettling(id: string, lease: string, authorization: string): Promise<void> {
+    const { payments, gasTransactions: g } = this.t;
+    const underWay = this.db.select({ hash: g.hash }).from(g).where(and(eq(g.authorization, authorization), notInArray(g.status, ["mined", "final"])));
+    await this.db.update(payments).set({ status: "prepared", updatedAt: Date.now() })
+      .where(and(eq(payments.id, id), eq(payments.lease, lease), eq(payments.status, "settling"), notExists(underWay)));
   }
 
   /** Records a confirmed transfer. The unique index refuses a transfer that another payment already claimed. */
@@ -790,6 +807,12 @@ export class Store {
   async openGas(wallet: string): Promise<GasRow[]> {
     const { gasTransactions: g } = this.t;
     return this.db.select().from(g).where(and(eq(g.wallet, wallet), inArray(g.status, ["pending", "mined"]))).orderBy(asc(g.nonce), asc(g.attempt));
+  }
+
+  /** Everything that was ever sent for one authorization. */
+  async gasOf(authorization: string): Promise<GasRow[]> {
+    const { gasTransactions: g } = this.t;
+    return this.db.select().from(g).where(eq(g.authorization, authorization));
   }
 
   async gasByHash(hash: string): Promise<GasRow | null> {
