@@ -1,0 +1,113 @@
+"use client";
+import { checkLegacyAttestation, isLegacyVersion } from "@kyro/core/legacy";
+import { type PaymentLimits, createKyroPayment } from "@kyro/core/pay";
+import { type PublishedList, type Reader, followLists, verifyPaidResponse } from "@kyro/core/register";
+import { type CanonicalEnvelope, checkAttestation, verifyCanonicalEnvelope } from "@kyro/core/verify";
+import type { PaymentRequired } from "@x402/core/types";
+import { type Info, type Payment, PINNED_SIGNER, getJson } from "./api";
+import { FREE, NETWORK } from "./network";
+import { type EIP1193Provider, type Hex, createPublicClient, createWalletClient, custom, defineChain, http, isAddress, parseUnits } from "viem";
+
+declare global {
+  interface Window {
+    ethereum?: EIP1193Provider;
+  }
+}
+
+const CHAIN_ID = NETWORK.chainId;
+const RPC_URL = NETWORK.rpcUrl;
+/** What this page may sign, fixed when it was built. An API that somebody took over must not be able to widen it. */
+export function limits(vault = process.env.NEXT_PUBLIC_KYRO_VAULT, most = process.env.NEXT_PUBLIC_MAX_USDG_PER_CALL || "0.05"): PaymentLimits {
+  if (!vault || !isAddress(vault)) throw new Error("This page was built without Kyro's vault address, so it signs no payments");
+  if (!NETWORK.usdg) throw new Error(`No USDG is known on ${NETWORK.name}, so this page signs no payments`);
+  return { chainId: CHAIN_ID, asset: NETWORK.usdg, maxAmount: parseUnits(most, 6), payTo: vault };
+}
+
+/** On a private chain only a test wallet made for it pays, so that nobody connects a wallet of their own there. */
+export const hasWallet = () => (NETWORK.isPrivate || (typeof window !== "undefined" && Boolean(window.ethereum)));
+
+/** Asks the browser wallet to sign the USDG authorization. The API submits it, so the payer needs no gas. */
+export async function signPayment(required: PaymentRequired, explorerUrl: string | null): Promise<Payment> {
+  const agreed = limits();
+  if (NETWORK.isPrivate) {
+    const { fund, testWallet } = await import("./test-wallet");
+    const account = testWallet();
+    // Signed first, because that checks the terms. Nothing is asked for a payment that this page would not make.
+    const { headers, retrievalNonce } = await createKyroPayment(required, account, agreed);
+    await fund(account.address, agreed.asset as Hex, BigInt(required.accepts[0]?.amount ?? 0));
+    return { header: headers["PAYMENT-SIGNATURE"], retrievalNonce };
+  }
+  if (!window.ethereum) throw new Error("No browser wallet was found");
+  const id = agreed.chainId;
+  const chain = defineChain({
+    id, name: NETWORK.name, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: { default: { http: [RPC_URL] } },
+    ...(explorerUrl && { blockExplorers: { default: { name: "Blockscout", url: explorerUrl } } }),
+  });
+  const wallet = createWalletClient({ chain, transport: custom(window.ethereum) });
+  const [address] = await wallet.requestAddresses();
+  if (!address) throw new Error("The wallet did not share an account");
+  if ((await wallet.getChainId()) !== id) {
+    try {
+      await wallet.switchChain({ id });
+    } catch (error) {
+      if ((error as { code?: number }).code === 4001) throw error;
+      await wallet.addChain({ chain });
+      await wallet.switchChain({ id });
+    }
+  }
+  const signer = { address, signTypedData: (message: Record<string, unknown>) => wallet.signTypedData({ account: address, ...message } as never) };
+  const { headers, retrievalNonce } = await createKyroPayment(required, signer as never, agreed);
+  return { header: headers["PAYMENT-SIGNATURE"], retrievalNonce };
+}
+
+export interface Checked { tone: "good" | "warn" | "bad"; label: string; reason: string | null; expired: boolean; staleNow: boolean }
+/** Where the page takes what it needs. Only `pin` and `signer` are trusted, and they were fixed when it was built. */
+export interface CheckOptions { pin: string | null; signer: string | null; client: Reader | null; lists: () => Promise<readonly PublishedList[]>; published: () => Promise<string>; now?: Date }
+/** Whoever changed a response could have changed its times too, so nothing is said about them. */
+const invalid = (reason: string | null): Checked => ({ tone: "bad", label: "Invalid", reason, expired: false, staleNow: false });
+const defaults = (): CheckOptions => ({
+  pin: process.env.NEXT_PUBLIC_OPERATOR_LIST || null, signer: PINNED_SIGNER, client: createPublicClient({ transport: http(RPC_URL) }),
+  lists: async () => (await getJson<{ lists: PublishedList[] }>("/v1/operators")).lists,
+  published: async () => (await getJson<Info>("/v1/oracle/info")).signer.free,
+});
+
+/**
+ * What this browser can say about a response by itself. One that names a payment is valid only with the signatures of the
+ * API, the checker and both keepers, with the payment on the chain, and with its entry in the public register.
+ */
+export async function checkResponse(envelope: unknown, options: Partial<CheckOptions> = {}): Promise<Checked> {
+  const { pin, signer, client, lists, published, now } = { ...defaults(), ...options };
+  const { attestation, schemaVersion } = (envelope ?? {}) as Partial<CanonicalEnvelope>;
+  if (isLegacyVersion(schemaVersion)) {
+    const { valid, reason, expired, staleNow } = await checkLegacyAttestation(envelope, String(attestation?.signer));
+    if (!valid) return invalid(reason);
+    return { tone: "warn", label: "Old format, proves nothing", expired, staleNow, reason: reason ?? "Its one signature could have been made by whoever has the old key. Only the archive that the operators approved shows whether Kyro sent it, and nothing in it shows a payment." };
+  }
+  const intact = await checkAttestation(envelope, String(attestation?.signer), { now });
+  const { expired, staleNow } = intact;
+  if (attestation?.paymentTransactionHash) {
+    const unknown = (reason: string) => ({ tone: "warn", label: "Payment not verified", reason, expired, staleNow }) as const;
+    if (!intact.valid) {
+      const { recoveredSigner: made } = intact;
+      const reason = made && made !== attestation.signer ? `Content and signature do not belong together: the signature leads to ${made}, and the response names ${attestation.signer}.` : intact.reason;
+      return invalid(reason);
+    }
+    const at = /^([1-9]\d{0,8}):(0x[0-9a-f]{64})$/.exec(pin ?? "");
+    if (!at) return unknown(FREE ? "The signature fits the content, but this page does not check payments or who signs paid responses. Use verifyDirectResponse from kyro-x402." : "This page was built without the list of operators to trust, so it cannot tell whose signatures count.");
+    let rules: Awaited<ReturnType<typeof followLists>>;
+    try {
+      rules = await followLists({ version: Number(at[1]), hash: at[2] as Hex }, await lists());
+    } catch (error) {
+      return unknown(`The lists of operators could not be followed: ${(error as Error).message}`);
+    }
+    const checked = await verifyPaidResponse(envelope, { rules, client, now });
+    if (checked.status === "valid" && checked.expired) return { tone: "warn", label: "Paid for, and expired", reason: `Genuine and paid for, but only good until ${attestation.expiresAt}. Do not act on it.`, expired: true, staleNow };
+    if (checked.status === "valid") return { tone: "good", label: "Verified, and paid for", reason: null, expired: checked.expired, staleNow };
+    return checked.status === "invalid" ? invalid(checked.reason) : unknown(checked.reason);
+  }
+  const result = await verifyCanonicalEnvelope(envelope, signer ?? (await published()), { now });
+  if (!result.valid) return invalid(result.reason);
+  if (result.expired) return { tone: "warn", label: "Signed, not paid for, and expired", reason: `It was only good until ${attestation?.expiresAt}. Do not act on it.`, expired: true, staleNow: result.staleNow };
+  return { tone: "good", label: FREE ? "Signed by Kyro" : "Signed, and not a paid response", reason: result.reason, expired: result.expired, staleNow: result.staleNow };
+}

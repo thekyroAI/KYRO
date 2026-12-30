@@ -1,0 +1,47 @@
+{
+  "name": "kyro-x402",
+  "version": "0.1.1",
+  "description": "Pays Kyro with an ordinary x402 client, and checks what comes back",
+  "license": "MIT",
+  "homepage": "https://kyroai.xyz",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thekyroAI/KYRO.git",
+    "directory": "packages/x402-client"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "type": "module",
+  "main": "./dist/x402-client/src/index.js",
+  "types": "./dist/x402-client/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/x402-client/src/index.d.ts",
+      "default": "./dist/x402-client/src/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "canonicalize": "^5.1.0",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "viem": "^2.58.15"
+  },
+  "devDependencies": {
+    "@x402/fetch": "^2.35.0",
+    "viem": "^2.58.15"
+  }
+}

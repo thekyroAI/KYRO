@@ -1,0 +1,63 @@
+name: CI
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      TEST_POSTGRES_URL: postgres://postgres:ci-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: forge test
+        run: pnpm test:contracts
+      - name: Core and API tests, on Postgres, and the witness tests
+        # These need the Postgres server programs, which the runner has in /usr/lib/postgresql, and fail without them.
+        run: pnpm --filter "!@kyro/contracts" -r --if-present test
+      - name: API tests on SQLite
+        # The witness tests always start Postgres servers of their own, so the step above has run them.
+        run: env -u CI -u TEST_POSTGRES_URL pnpm --filter @kyro/api test --exclude 'test/witness/**'
+      - run: pnpm build
+        env:
+          NEXT_PUBLIC_CHAIN_ID: "4663" # A website is not built without it.
+      - name: Migrations match the schema
+        run: pnpm --filter @kyro/api db:generate && git diff --exit-code -- apps/api/migrations && test -z "$(git status --porcelain apps/api/migrations)"
+
+  # Depends on the public Robinhood Chain RPC, so it is reported separately. A failure here is a failure, not a skip.
+  # Both checks are read-only on mainnet; check:fork sends its transactions to a private local copy.
+  mainnet:
+    name: mainnet (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @kyro/core build && pnpm --filter @kyro/contracts build
+      - run: pnpm check:live
+      - run: pnpm check:fork

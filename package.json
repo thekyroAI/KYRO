@@ -1,0 +1,26 @@
+{
+  "name": "kyro",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.21"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @kyro/core build && pnpm --parallel --filter @kyro/api --filter @kyro/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm --filter @kyro/core build && pnpm -r typecheck",
+    "test": "pnpm --filter @kyro/core build && pnpm --filter @kyro/contracts build && pnpm -r test",
+    "test:contracts": "pnpm --filter @kyro/contracts test",
+    "stack:local": "pnpm --filter @kyro/core build && pnpm --filter @kyro/contracts build && pnpm --filter @kyro/api stack:local",
+    "stack:staging": "pnpm --filter @kyro/core build && pnpm --filter @kyro/contracts build && pnpm --filter @kyro/api stack:staging",
+    "check:live": "pnpm --filter @kyro/api check:live",
+    "check:fork": "pnpm --filter @kyro/api check:fork",
+    "demo": "pnpm --filter @kyro/demo-agents demo"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

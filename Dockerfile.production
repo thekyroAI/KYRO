@@ -1,0 +1,31 @@
+# The free API on Robinhood Chain, which only reads: see docs/MAINNET.md. The staging demo is in Dockerfile, and shares nothing with this.
+# Holds no keys, no tests, no database, and no command line tools of the operators.
+ARG NODE_IMAGE=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+FROM ${NODE_IMAGE} AS build
+RUN npm install -g pnpm@10.28.0
+WORKDIR /src
+COPY . .
+RUN pnpm install --frozen-lockfile --filter @kyro/api... \
+ && pnpm --filter @kyro/core build \
+ && pnpm --filter @kyro/api build \
+ && find apps/api/dist/cli -type f ! -name check-live.js -delete
+# Again from the lockfile, and only what the program needs. `pnpm deploy` would choose versions by itself, which nobody has tested.
+RUN mkdir -p /out/apps/api /out/packages/core \
+ && cp package.json pnpm-lock.yaml pnpm-workspace.yaml /out/ \
+ && cp apps/api/package.json /out/apps/api/ && cp packages/core/package.json /out/packages/core/ \
+ && cd /out && pnpm install --prod --frozen-lockfile --ignore-scripts --filter @kyro/api... \
+ && cp -r /src/apps/api/dist /src/apps/api/migrations apps/api/ && cp -r /src/packages/core/dist packages/core/ \
+ && rm pnpm-lock.yaml pnpm-workspace.yaml
+
+FROM ${NODE_IMAGE}
+# Nothing here installs anything, and whoever breaks in should not be able to either.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn*
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=4000
+WORKDIR /app
+COPY --from=build --chown=root:root /out .
+WORKDIR /app/apps/api
+USER node
+EXPOSE 4000
+HEALTHCHECK --interval=60s --timeout=5s --start-period=45s CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.PORT}/openapi.json`, { headers: { "x-real-ip": "127.0.0.1" } }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+# Not through a package manager, so that a stop reaches the API and it can finish what it is doing.
+CMD ["node", "dist/main.js"]
