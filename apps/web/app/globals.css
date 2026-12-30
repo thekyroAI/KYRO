@@ -58,6 +58,11 @@ main:focus { outline: none; }
 .live { display: inline-flex; align-items: center; gap: 9px; padding: 5px 13px; border: 1px solid rgb(255 255 255 / .24); border-radius: 999px; background: rgb(255 255 255 / .12); color: var(--white); font-size: 13px; font-weight: 500; }
 .live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #9aa595; } .live[data-live="true"]::before { background: var(--lime); box-shadow: 0 0 0 3px rgb(183 245 26 / .25); }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+/* On dark, in the first view and in the footer. The address wraps where it must, and is never cut off. */
+.contract { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: fit-content; max-width: 100%; margin-top: 18px; padding: 11px 12px 11px 18px; border: 1px solid #4a554c; border-radius: 16px; background: var(--forest); }
+.contract .label { display: block; color: #b5bcb4; font-size: 12.5px; line-height: 1.4; }
+.contract code { display: block; margin-top: 2px; color: var(--white); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
+.contract .copy { flex: none; min-width: 76px; height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--lime); color: var(--forest); font-size: 14px; font-weight: 500; cursor: pointer; transition: background .15s; } .contract .copy:hover { background: #c8fb4d; }
 .hero :focus-visible { outline-color: var(--lime); }
 .intro { display: flex; align-items: end; min-height: 330px; }
 .intro::before { content: ""; position: absolute; inset: 0; z-index: -2; background: radial-gradient(52% 120% at 0 112%, #c9ef6b 0, #dcf79a 40%, #f0fbd2 70%, rgb(255 255 255 / 0) 100%); }

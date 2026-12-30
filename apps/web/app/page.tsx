@@ -1,5 +1,6 @@
 import localFont from "next/font/local";
 import Link from "next/link";
+import { ContractAddress } from "@/components/contract-address";
 import { Instrument } from "@/components/instrument";
 import { Integration } from "@/components/integration";
 import { LiveBadge } from "@/components/live-badge";
@@ -22,6 +23,7 @@ export default function Dashboard() {
             <LiveBadge />
             <h1>{NETWORK.test ? "Data for" : "Real data for"} <br />AI agents, <em className={instrumentSerif.className}>signed.</em></h1>
             <p>Kyro turns web documents and {NETWORK.test ? "onchain" : "Robinhood Chain"} state into clean, typed JSON, and signs every response so your agent can check it before acting.</p>
+            {!NETWORK.test && <ContractAddress />}
             <div className="actions"><Link className="button" href="/sandbox">Open the sandbox</Link><Link className="button glass" href="/mcp">Connect an agent</Link></div>
           </div>
         </div>

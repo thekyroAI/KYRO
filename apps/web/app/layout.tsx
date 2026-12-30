@@ -3,6 +3,7 @@ import { GeistSans } from "geist/font/sans";
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { ContractAddress } from "@/components/contract-address";
 import { Logo } from "@/components/logo";
 import { Nav } from "@/components/nav";
 import { SocialLinks } from "@/components/social-links";
@@ -36,6 +37,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <div className="about">
               <div className="brand"><Logo /></div>
               <p>Signed data for AI agents.</p>
+              {!NETWORK.test && <ContractAddress />}
               <SocialLinks />
             </div>
             <nav aria-label="Product"><strong>Product</strong><Link href="/sandbox">Sandbox</Link><Link href="/receipts">Receipts</Link><Link href="/verify">Verify a response</Link><Link href="/mcp">MCP server</Link></nav>
