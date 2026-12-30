@@ -1,7 +1,7 @@
-import { type Abi, type Address, type Hex, decodeEventLog, decodeFunctionData, erc20Abi, erc721Abi, getAddress, parseAbi } from "viem";
+import { type Abi, type Address, type Hex, decodeEventLog, decodeFunctionData, erc20Abi, erc721Abi, getAddress, hexToBytes, keccak256, parseAbi } from "viem";
 import { z } from "zod";
 import { amountFromUnits } from "../decimal.js";
-import type { HandlerResult } from "../envelope.js";
+import type { HandlerResult, Warning } from "../envelope.js";
 import { KyroError } from "../errors.js";
 import { type ChainContext, chainSource, explorerLink, rpc, takeSnapshot } from "./config.js";
 import { chainName } from "./networks.js";
@@ -60,7 +60,10 @@ function plain(value: unknown): unknown {
   return value ?? null;
 }
 
-export function decodeCall(input: Hex, depth = 0): Record<string, unknown> {
+const MAX_CALLS = 20;
+
+/** `shortened` hears how many calls a multicall holds if they are not all listed. */
+export function decodeCall(input: Hex, depth = 0, shortened?: (total: number) => void): Record<string, unknown> {
   if (input === "0x") return { status: "none", selector: null, name: null, args: null };
   const selector = input.slice(0, 10);
   try {
@@ -68,7 +71,8 @@ export function decodeCall(input: Hex, depth = 0): Record<string, unknown> {
     const item = { status: "decoded", selector, name: functionName, args: plain(args ?? []) };
     if (functionName !== "multicall" || depth > 0) return item;
     const calls = (args?.at(-1) ?? []) as Hex[];
-    return { ...item, calls: calls.slice(0, 20).map((call) => decodeCall(call, depth + 1)) };
+    if (calls.length > MAX_CALLS) shortened?.(calls.length);
+    return { ...item, calls: calls.slice(0, MAX_CALLS).map((call) => decodeCall(call, depth + 1)) };
   } catch {
     return { status: "unknown_selector", selector, name: null, args: null };
   }
@@ -88,6 +92,63 @@ export function decodeLog(log: Log) {
   return { ...base, status: "unknown_event", name: null, standard: null, args: null };
 }
 
+/** How many events are decoded before other requests get a turn. */
+const BATCH = 200;
+/** A receipt with more events than fit is refused. A list that was cut short would look like the whole. */
+const MAX_LIST_CHARS = 2_000_000;
+const MAX_TOKENS = 25;
+
+type Receipt = { transactionHash: Hex; blockHash: Hex; logsBloom: Hex; logs: (Log & { transactionHash: Hex | null; blockHash: Hex | null })[] };
+
+/** The checksum that a block keeps of the addresses and topics of a transaction's events. */
+function bloomOf(logs: Log[]): Uint8Array {
+  const bits = new Uint8Array(256);
+  for (const item of new Set(logs.flatMap((log) => [log.address, ...log.topics]))) {
+    const hash = keccak256(item, "bytes");
+    for (const i of [0, 2, 4]) {
+      const bit = (((hash[i] as number) << 8) | (hash[i + 1] as number)) & 2047;
+      (bits[255 - (bit >> 3)] as number) |= 1 << (bit & 7);
+    }
+  }
+  return bits;
+}
+
+/**
+ * The chain gives all events of a transaction at once, so there are no pages to ask for. What a provider gives is checked:
+ * events are numbered without gaps, and the receipt has a checksum of them. The numbers show every gap and repetition. Only
+ * the checksum can show that the first or last ones are gone. It does not if others have the same address and topics, and
+ * with hundreds of events it can miss one by chance.
+ */
+function wholeLogs(receipt: Receipt, hash: Hex): Log[] {
+  const { logs, logsBloom } = receipt;
+  const unusable = (why: string) => new KyroError("UPSTREAM_INVALID", `The RPC of the chain did not give the events of this transaction completely: ${why}`);
+  if (receipt.transactionHash !== hash || !Array.isArray(logs)) throw unusable("the receipt does not belong to it, or has no list");
+  const first = logs[0]?.logIndex ?? 0;
+  if (logs.some((log, i) => log.logIndex !== first + i || log.transactionHash !== hash || log.blockHash !== receipt.blockHash))
+    throw unusable("some are missing, repeated or not its own");
+  const given = /^0x[0-9a-f]{512}$/i.test(logsBloom) ? hexToBytes(logsBloom) : null;
+  if (!given || bloomOf(logs).some((byte, i) => byte !== given[i])) throw unusable("they do not match the checksum of the receipt");
+  return logs;
+}
+
+const tooLarge = (count: number) => new KyroError("PAYLOAD_TOO_LARGE", `This transaction has ${count} events, more than fit into one answer of ${MAX_LIST_CHARS / 1e6} MB. None are given, because a shortened list could pass for the whole`);
+
+async function decodeLogs(logs: Log[]) {
+  const decoded = [];
+  let chars = 0;
+  for (let i = 0; i < logs.length; i += BATCH) {
+    if (i) await new Promise((resolve) => setImmediate(resolve));
+    const batch = logs.slice(i, i + BATCH).map((log) => {
+      const { args, ...rest } = decodeLog(log);
+      return { ...rest, args, event: { ...rest, args: plain(args) } };
+    });
+    chars += JSON.stringify(batch.map(({ event }) => event)).length;
+    if (chars > MAX_LIST_CHARS) throw tooLarge(logs.length);
+    decoded.push(...batch);
+  }
+  return { decoded, chars };
+}
+
 export async function readTransaction(chain: ChainContext, input: TxInput): Promise<HandlerResult> {
   const { client, config } = chain;
   const snapshot = await takeSnapshot(chain);
@@ -104,10 +165,25 @@ export async function readTransaction(chain: ChainContext, input: TxInput): Prom
   if (!tx) throw new KyroError("NOT_FOUND", `No transaction ${input.hash} on ${chainName(config.chainId)}`);
   const block = receipt && (await rpc(client.getBlock({ blockNumber: receipt.blockNumber })));
 
-  const logs = (receipt?.logs ?? []).slice(0, 200).map((log) => decodeLog(log as Log));
+  const { decoded: logs, chars } = await decodeLogs(receipt ? wholeLogs(receipt as Receipt, input.hash) : []);
   const transfers = logs.filter((log) => log.name === "Transfer" && log.args);
-  const addresses = [...new Set(transfers.filter((t) => t.standard === "erc20").map((t) => t.address))].slice(0, 25);
-  const tokens = new Map(await Promise.all(addresses.map(async (a) => [a, await tokenInfo(chain, a)] as const)));
+  const addresses = [...new Set(transfers.filter((t) => t.standard === "erc20").map((t) => t.address))];
+  const tokens = new Map(await Promise.all(addresses.slice(0, MAX_TOKENS).map(async (a) => [a, await tokenInfo(chain, a)] as const)));
+  const moved = transfers.map(({ address, logIndex, standard, args }) => {
+    const { from, to, value, tokenId } = args as { from: string; to: string; value?: bigint; tokenId?: bigint };
+    const token = tokens.get(address);
+    return {
+      logIndex, standard, token: address, symbol: token?.symbol ?? null, from, to,
+      amount: value !== undefined && token ? amountFromUnits(value, token.decimals) : null,
+      rawValue: value?.toString() ?? null,
+      tokenId: tokenId?.toString() ?? null,
+    };
+  });
+  if (chars + JSON.stringify(moved).length > MAX_LIST_CHARS) throw tooLarge(logs.length);
+  const warnings: Warning[] = [];
+  if (addresses.length > MAX_TOKENS)
+    warnings.push({ code: "token_details_incomplete", field: "transfers", message: `Symbol and decimals were looked up for ${MAX_TOKENS} of ${addresses.length} tokens. Every transfer is listed, but those of the other tokens have only a rawValue` });
+  const call = decodeCall(tx.input, 0, (total) => warnings.push({ code: "calls_incomplete", field: "call", message: `Only the first ${MAX_CALLS} of ${total} calls inside the multicall are listed` }));
   const explorerUrl = explorerLink(config, `tx/${input.hash}`);
   const fee = receipt ? receipt.gasUsed * receipt.effectiveGasPrice : null;
 
@@ -125,24 +201,15 @@ export async function readTransaction(chain: ChainContext, input: TxInput): Prom
       blockNumber: receipt?.blockNumber.toString() ?? null,
       confirmations: receipt ? (snapshot.blockNumber > receipt.blockNumber ? snapshot.blockNumber - receipt.blockNumber + 1n : 1n).toString() : "0",
       timestamp: block ? new Date(Number(block.timestamp) * 1000).toISOString() : null,
-      call: decodeCall(tx.input),
-      transfers: transfers.map(({ address, logIndex, standard, args }) => {
-        const { from, to, value, tokenId } = args as { from: string; to: string; value?: bigint; tokenId?: bigint };
-        const token = tokens.get(address);
-        return {
-          logIndex, standard, token: address, symbol: token?.symbol ?? null, from, to,
-          amount: value !== undefined && token ? amountFromUnits(value, token.decimals) : null,
-          rawValue: value?.toString() ?? null,
-          tokenId: tokenId?.toString() ?? null,
-        };
-      }),
-      events: logs.map((log) => ({ ...log, args: plain(log.args) })),
-      eventCount: receipt?.logs.length ?? 0,
+      call,
+      transfers: moved,
+      events: logs.map(({ event }) => event),
+      eventCount: logs.length,
       explorerUrl,
     },
     // A mined transaction does not go stale. What can be out of date is the chain head it was read against.
     sources: [chainSource(snapshot, explorerUrl)],
-    checks: ["chain_id", "transaction_found"],
-    warnings: [],
+    checks: ["chain_id", "transaction_found", ...(receipt ? ["events_complete"] : [])],
+    warnings,
   };
 }

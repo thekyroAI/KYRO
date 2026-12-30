@@ -110,5 +110,12 @@ export const DATA_SCHEMAS = {
     })),
     events: z.array(z.strictObject({ logIndex: count, address: z.string(), topic: text, status: z.enum(["decoded", "unknown_event"]), name: text, standard: text, args: z.unknown() })),
     eventCount: count, explorerUrl: text,
+  }).superRefine(({ transfers, events, eventCount }, context) => {
+    // Whatever made the lists, one with something missing or repeated is never signed.
+    const wrong = (path: string, message: string) => context.addIssue({ code: "custom", path: [path], message });
+    if (events.length !== eventCount) wrong("eventCount", `${events.length} of ${eventCount} events are listed`);
+    if (events.some((event, i) => event.logIndex !== events[0]!.logIndex + i)) wrong("events", "events are missing, repeated or out of order");
+    const moves = events.filter((event) => event.name === "Transfer").map((event) => event.logIndex);
+    if (moves.length !== transfers.length || moves.some((index, i) => index !== transfers[i]!.logIndex)) wrong("transfers", "transfers do not match the events");
   }),
 } satisfies Record<EndpointPath, z.ZodType>;
