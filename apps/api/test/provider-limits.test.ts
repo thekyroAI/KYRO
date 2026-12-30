@@ -343,10 +343,22 @@ describe("refunds by hand", () => {
     const { id, payer } = await due(one);
     await mine(60);
     node.calls = [];
-    const plan = refundsOf(one).prepare(id).then(() => null, (error: Error) => error.message);
+    // After two requests the search waits for the payment. Otherwise a slow machine could finish it before the payment is made.
+    const refunds = refundsOf(one);
+    const { client } = refunds.chain;
+    const read = client.getContractEvents;
+    let asked = 0;
+    let goOn = () => {};
+    const paid = new Promise<void>((resolve) => void (goOn = resolve));
+    vi.spyOn(client, "getContractEvents").mockImplementation((async (range: Parameters<typeof read>[0]) => {
+      if (++asked > 2) await paid;
+      return read(range);
+    }) as typeof read);
+    const plan = refunds.prepare(id).then(() => null, (error: Error) => error.message);
     await vi.waitFor(() => expect(count("eth_getLogs")).toBeGreaterThan(1), { timeout: 10_000, interval: 20 });
     const { transactionHash } = await chain.send("MockUSDG", "MockUSDG", USDG, "transfer", [payer, PRICE], treasury);
     await mine(150);
+    goOn();
     expect(await plan).toMatch(new RegExp(`already sent this payer exactly this amount, in ${transactionHash}`));
   }, 60_000);
 
