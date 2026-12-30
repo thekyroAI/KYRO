@@ -68,6 +68,8 @@ async function sign(on: Api, from: Parameters<typeof signPayment>[1] = payer, wh
   const signed = await signPayment(await termsOf(on, where), from, seconds);
   return { ...signed, headers: headersOf(signed), nonce: signed.payload.payload.authorization.nonce as Hex };
 }
+/** Changes the lowest bit of s, so it is never the same signature, nor another way to write it. */
+const damaged = (signature: Hex) => `${signature.slice(0, -3)}${(Number.parseInt(signature.at(-3) as string, 16) ^ 1).toString(16)}${signature.slice(-2)}` as Hex;
 const codeOf = async (response: Response) => [response.status, ((await response.json()) as any).error?.code];
 const rows = async (on: Api) => on.store.db.select().from(on.store.t.payments);
 const rowOf = async (on: Api, nonce: Hex) => (await rows(on)).find((row) => row.authorizationNonce === nonce)!;
@@ -234,6 +236,19 @@ describe("a payment", () => {
     expect(await rows(other)).toHaveLength(0);
   });
 
+  it("has another signature after it was damaged, however the genuine one ends", async () => {
+    const genuine = (await sign(api)).payload.payload.signature as Hex;
+    const order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+    // One in 512 ends in aa1b, which is what this used to be changed to.
+    const endings = ["aa1b", ...Array.from({ length: 16 }, (_, digit) => [`${digit.toString(16)}1b`, `${digit.toString(16)}1c`]).flat()];
+    for (const signature of [genuine, ...endings.map((end) => `${genuine.slice(0, -end.length)}${end}` as Hex)]) {
+      const [before, after] = [parseSignature(signature), parseSignature(damaged(signature))];
+      expect(after.s, signature).not.toBe(before.s);
+      expect(BigInt(after.s), signature).not.toBe(order - BigInt(before.s));
+      expect({ ...after, s: before.s }, signature).toEqual(before);
+    }
+  });
+
   it("is refused without a charge or a record if the authorization is not in order", async () => {
     const from = await fresh();
     const good = await sign(api, from);
@@ -244,7 +259,7 @@ describe("a payment", () => {
       return { ...good.headers, "payment-signature": encodePaymentSignatureHeader(payload) };
     };
     const bad = {
-      signature: change((_, inner) => (inner.signature = `${inner.signature.slice(0, -4)}aa1b`)), amount: change((a) => (a.value = "1")), recipient: change((a) => (a.to = stranger.address)),
+      signature: change((_, inner) => (inner.signature = damaged(inner.signature))), amount: change((a) => (a.value = "1")), recipient: change((a) => (a.to = stranger.address)),
       payer: change((a) => (a.from = stranger.address)), nonce: change((a) => (a.nonce = randomNonce())), expiry: change((a) => (a.validBefore = "9999999999")),
     };
     for (const [name, headers] of Object.entries(bad)) expect((await fetch(api.url + path(), { headers })).status, name).toBe(402);

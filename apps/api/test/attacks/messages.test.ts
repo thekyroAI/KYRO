@@ -1,6 +1,7 @@
 import { randomNonce } from "@kyro/core";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { KyroService } from "../../src/service.js";
 import { startFacilitator } from "../facilitator.js";
 import { type Api, type Chain, USDG, accounts, key, startApi, startChain } from "../harness.js";
 import { lies, truth } from "./claims.js";
@@ -165,17 +166,31 @@ it("asks for another payment only if the first cannot be charged as well", async
 });
 
 it("does not look at the chain for a request over the limit, and says so", async () => {
-  const limited = await startApi({ ...env, TIER_RATE_LIMITS: "1,2,3,300" });
+  // Every API also looks at the chain by itself, when it starts and every 30 seconds. This one does not, and has a proxy of its own, so what arrives there comes from the requests below.
+  const { maintain } = KyroService.prototype;
+  const housekeeping = vi.spyOn(KyroService.prototype, "maintain").mockResolvedValue();
+  const own = await rpcProxy(chain.rpcUrl);
+  const limited = await startApi({ ...env, RPC_URL: own.url, TIER_RATE_LIMITS: "1,2,3,300" });
   try {
+    expect(housekeeping).toHaveBeenCalled();
     const p = await authorize(limited);
     await get({}, "/v1/stats", limited);
     const { payload } = p;
+    own.calls.length = 0;
     rpc.calls.length = 0;
+    // The other API does its routine work meanwhile, which is not counted.
+    const routine = maintain.call(api.service);
     const [rest, mcp] = [await get(present(payload, randomNonce()).headers, WALLET, limited), (await limited.app.inject({ method: "POST", url: "/mcp", payload: { method: "tools/call", params: { name: "kyro_wallet_state", arguments: {}, _meta: { "x402/payment": payload } } } })).json()];
     for (const body of [rest.body, mcp]) expect(body).toMatchObject({ error: { code: "RATE_LIMITED", message: expect.stringMatching(/not checked.*Do not sign another/) }, payment: { status: "may_be_charged" } });
-    expect(rpc.calls.length).toBe(0);
+    await routine;
+    expect(rpc.calls.length).toBeGreaterThan(0);
+    expect(own.calls).toEqual([]);
+    // The same request from an address that is under the limit does look, so it would have been seen.
+    await get(present(payload, randomNonce()).headers, WALLET, limited, "127.0.0.2");
+    expect(own.calls.length).toBeGreaterThan(0);
   } finally {
     await limited.close();
+    own.close();
   }
 });
 
