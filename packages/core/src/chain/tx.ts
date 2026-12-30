@@ -5,6 +5,7 @@ import type { HandlerResult, Warning } from "../envelope.js";
 import { KyroError } from "../errors.js";
 import { type ChainContext, chainSource, explorerLink, rpc, takeSnapshot } from "./config.js";
 import { chainName } from "./networks.js";
+import { type BlockHeader, type ProvenReceipt, incomplete, proveReceipt, readBlockReceipts } from "./receipts.js";
 import { tokenInfo } from "./tokens.js";
 
 export const txInput = z.strictObject({
@@ -115,19 +116,17 @@ function bloomOf(logs: Log[]): Uint8Array {
 
 /**
  * The chain gives all events of a transaction at once, so there are no pages to ask for. What a provider gives is checked:
- * events are numbered without gaps, and the receipt has a checksum of them. The numbers show every gap and repetition. Only
- * the checksum can show that the first or last ones are gone. It does not if others have the same address and topics, and
- * with hundreds of events it can miss one by chance.
+ * events are numbered without gaps, and the receipt has a checksum of them. That finds most faults before anything else is
+ * asked for. It can miss that the first or last event is gone, which `proveReceipt` cannot.
  */
 function wholeLogs(receipt: Receipt, hash: Hex): Log[] {
   const { logs, logsBloom } = receipt;
-  const unusable = (why: string) => new KyroError("UPSTREAM_INVALID", `The RPC of the chain did not give the events of this transaction completely: ${why}`);
-  if (receipt.transactionHash !== hash || !Array.isArray(logs)) throw unusable("the receipt does not belong to it, or has no list");
+  if (receipt.transactionHash !== hash || !Array.isArray(logs)) throw incomplete("the receipt does not belong to it, or has no list");
   const first = logs[0]?.logIndex ?? 0;
   if (logs.some((log, i) => log.logIndex !== first + i || log.transactionHash !== hash || log.blockHash !== receipt.blockHash))
-    throw unusable("some are missing, repeated or not its own");
+    throw incomplete("some are missing, repeated or not its own");
   const given = /^0x[0-9a-f]{512}$/i.test(logsBloom) ? hexToBytes(logsBloom) : null;
-  if (!given || bloomOf(logs).some((byte, i) => byte !== given[i])) throw unusable("they do not match the checksum of the receipt");
+  if (!given || bloomOf(logs).some((byte, i) => byte !== given[i])) throw incomplete("they do not match the checksum of the receipt");
   return logs;
 }
 
@@ -163,9 +162,9 @@ export async function readTransaction(chain: ChainContext, input: TxInput): Prom
     ]),
   );
   if (!tx) throw new KyroError("NOT_FOUND", `No transaction ${input.hash} on ${chainName(config.chainId)}`);
-  const block = receipt && (await rpc(client.getBlock({ blockNumber: receipt.blockNumber })));
-
   const { decoded: logs, chars } = await decodeLogs(receipt ? wholeLogs(receipt as Receipt, input.hash) : []);
+  const [block, blockReceipts] = receipt ? await Promise.all([rpc(client.getBlock({ blockNumber: receipt.blockNumber })), readBlockReceipts(chain, receipt.blockNumber)]) : [null, []];
+  if (receipt && block) await proveReceipt(receipt as ProvenReceipt, block as BlockHeader, blockReceipts);
   const transfers = logs.filter((log) => log.name === "Transfer" && log.args);
   const addresses = [...new Set(transfers.filter((t) => t.standard === "erc20").map((t) => t.address))];
   const tokens = new Map(await Promise.all(addresses.slice(0, MAX_TOKENS).map(async (a) => [a, await tokenInfo(chain, a)] as const)));
@@ -209,7 +208,7 @@ export async function readTransaction(chain: ChainContext, input: TxInput): Prom
     },
     // A mined transaction does not go stale. What can be out of date is the chain head it was read against.
     sources: [chainSource(snapshot, explorerUrl)],
-    checks: ["chain_id", "transaction_found", ...(receipt ? ["events_complete"] : [])],
+    checks: ["chain_id", "transaction_found", ...(receipt ? ["events_complete", "receipts_root"] : [])],
     warnings,
   };
 }

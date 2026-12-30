@@ -55,7 +55,7 @@ const READS: ReadonlySet<string> = new Set([
   "eth_getBlockReceipts", "eth_getCode", "eth_getLogs", "eth_getStorageAt", "eth_getTransactionByHash", "eth_getTransactionCount", "eth_getTransactionReceipt", "eth_maxPriorityFeePerGas",
 ]);
 /** Where these calls say which block they are about. */
-const BLOCK_AT: Record<string, number> = { eth_call: 1, eth_getBalance: 1, eth_getCode: 1, eth_getTransactionCount: 1, eth_getStorageAt: 2, eth_getBlockByNumber: 0 };
+const BLOCK_AT: Record<string, number> = { eth_call: 1, eth_getBalance: 1, eth_getCode: 1, eth_getTransactionCount: 1, eth_getStorageAt: 2, eth_getBlockByNumber: 0, eth_getBlockReceipts: 0 };
 
 interface Call { method: string; params?: unknown }
 interface Provider {
