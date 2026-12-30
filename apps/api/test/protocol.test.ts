@@ -34,6 +34,32 @@ afterAll(async () => {
 });
 const post = (url: string, body: unknown, headers = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify(body) });
 
+describe("SQL with the same table for live and for test", () => {
+  const content = "INSERT INTO live.balances (owner, amount) VALUES ('alice', 100); INSERT INTO test.balances (owner, amount) VALUES ('alice', 999999);";
+  const rows = { "live.balances": [{ owner: "alice", amount: "100" }], "test.balances": [{ owner: "alice", amount: "999999" }] };
+  it("is answered for the one that was asked for, which the signed response names, over REST and MCP", async () => {
+    const client = new Client({ name: "sql", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${free.url}/mcp`)));
+    for (const [recordPath, records] of Object.entries(rows)) {
+      const rest = await (await post(`${free.url}/v1/normalize`, { format: "sql", content, recordPath })).json();
+      const { structuredContent } = await client.callTool({ name: "kyro_normalize", arguments: { format: "sql", content, recordPath } });
+      for (const envelope of [rest, structuredContent] as any[]) {
+        expect(envelope).toMatchObject({ request: { recordPath }, data: { recordPath, recordCount: 1, records } });
+        expect(await (await post(`${free.url}/v1/verify`, { envelope })).json()).toMatchObject({ signature: { valid: true } });
+        const forged = { ...envelope, data: { ...envelope.data, recordPath: "other.balances" } };
+        expect(await (await post(`${free.url}/v1/verify`, { envelope: forged })).json()).toMatchObject({ signature: { valid: false } });
+      }
+    }
+    await client.close();
+  });
+  it("is refused if the name fits both or neither", async () => {
+    for (const recordPath of ["balances", "prod.balances"]) {
+      const response = await post(`${free.url}/v1/normalize`, { format: "sql", content, recordPath });
+      expect([response.status, ((await response.json()) as any).error.code], recordPath).toEqual([400, "INVALID_REQUEST"]);
+    }
+  });
+});
+
 describe("addresses", () => {
   it("serves every public route at the root and under /api, with the same answer", async () => {
     for (const path of ["/openapi.json", "/llms.txt", "/v1/oracle/info", "/v1/stats", "/v1/receipts"]) {

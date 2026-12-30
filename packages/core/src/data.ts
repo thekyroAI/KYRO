@@ -9,6 +9,8 @@ const time = z.iso.datetime({ precision: 3 }).nullable();
 const token = z.strictObject({ address: z.string(), symbol: text, name: text, decimals: count });
 
 const template = <const T extends string>(name: T) => z.literal(name).optional();
+/** With sql: the table that the answer comes from, with its schema or database if the text names one. */
+const sqlTable = z.string().optional();
 const table = {
   recordPath: text, recordCount: count, returnedCount: count,
   fields: z.array(z.strictObject({
@@ -28,7 +30,7 @@ const filingSummary = z.strictObject({
   matchedCount: count, returnedCount: count, latest: filing.nullable(), byForm: z.array(z.strictObject({ form: z.string(), count, latestFilingDate: text })), filings: z.array(filing),
 });
 const keyValue = z.strictObject({
-  format: z.enum(["json", "csv", "xml", "sql", "sec-edgar"]), template: z.literal("key_value"), entryCount: count, returnedCount: count,
+  format: z.enum(["json", "csv", "xml", "sql", "sec-edgar"]), template: z.literal("key_value"), recordPath: sqlTable, entryCount: count, returnedCount: count,
   entries: z.array(z.strictObject({ key: z.string(), value: z.union([z.string(), z.boolean(), z.null()]), type: z.enum(["decimal", "boolean", "date", "timestamp", "string", "empty"]), unit: text, decimals: count.nullable(), baseUnits: text })),
 });
 const edgar = z.discriminatedUnion("document", [
@@ -54,7 +56,7 @@ const call = innerCall.extend({ calls: z.array(innerCall).optional() });
 export const DATA_SCHEMAS = {
   "/v1/normalize": z.union([
     z.strictObject({ format: z.enum(["json", "csv", "xml", "sql"]), template: template("financial_table"), ...table }),
-    z.strictObject({ format: z.enum(["rss", "atom", "json", "csv", "xml", "sql"]), template: template("news_feed"), ...feed }),
+    z.strictObject({ format: z.enum(["rss", "atom", "json", "csv", "xml", "sql"]), template: template("news_feed"), recordPath: sqlTable, ...feed }),
     keyValue, filingSummary, edgar,
   ]),
   "/v1/quote": z.union([

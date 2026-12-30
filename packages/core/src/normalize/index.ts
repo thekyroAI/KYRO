@@ -24,7 +24,7 @@ export const normalizeInput = z
     form: z.string().max(20).optional().describe('Only this form type, for example "10-K" (sec-edgar)'),
     concept: z.string().regex(/^[\w-]+(\/\w+)?$/).max(200).optional()
       .describe('XBRL concept, for example "us-gaap/Assets"; returns reported facts instead of filings (sec-edgar)'),
-    recordPath: z.string().max(300).optional().describe("Dotted path to the records (json, xml), or the table (sql)"),
+    recordPath: z.string().max(300).optional().describe("Dotted path to the records (json, xml), or the table (sql), with its schema if several have one of that name: live.balances"),
     delimiter: z.enum([",", ";", "\t", "|"]).optional().describe("Column separator (csv)"),
     limit: z.int().min(1).max(1000).default(100).describe("Most records to return"),
     maxAgeSeconds: z.int().min(1).max(31_536_000).default(86_400).describe("Older source data is marked stale"),

@@ -54,11 +54,13 @@ function parse(text: string, { format, template, limit, recordPath, delimiter, f
   }
   const table = ({ warnings, ...data }: TableData): ParsedDocument => {
     const checks = ["document_parsed", "columns_have_one_type"];
+    // SQL text can have a table of the same name for live and for test, so every shape of the answer says which one it is.
+    const from = format === "sql" ? { recordPath: data.recordPath } : {};
     if (template === "news_feed") {
       const { data: feed, documentTime } = newsFromTable(data);
-      return { data: feed, warnings, checks: [...checks, "items_have_titles"], documentTime };
+      return { data: { ...from, ...feed }, warnings, checks: [...checks, "items_have_titles"], documentTime };
     }
-    if (template === "key_value") return { data: keyValues(data.records, { limit }), warnings, checks, documentTime: null };
+    if (template === "key_value") return { data: { ...from, ...keyValues(data.records, { limit }) }, warnings, checks, documentTime: null };
     return { data, warnings, checks, documentTime: null };
   };
   // For pairs the limit counts pairs, and how many there are takes every row.
