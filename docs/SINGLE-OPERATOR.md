@@ -20,7 +20,7 @@ After a restore, keep `X402_PAUSED=true` until `single-refunds unexplained` was 
 | `X402_FACILITATOR_PRIVATE_KEY` | A wallet with a little ETH, and nothing else | Hosted facilitators are refused in this mode |
 | `ORACLE_PRIVATE_KEY`, `FREE_SIGNER_PRIVATE_KEY` | Two more keys | They sign paid and free responses |
 | `DATABASE_URL` | Postgres, `sslmode=verify-full` | One database for this API alone, with backups |
-| `RPC_URL` | Your own provider | It must search at least 10 blocks for events with one request. Otherwise no payment is offered. See below for one that takes fewer than 9,000 |
+| `RPC_URL` | Your own provider | It must search at least 10 blocks for events with one request. Otherwise no payment is offered. See below for one that takes fewer than 9,000. Transactions can be looked up only if it offers `eth_getBlockReceipts` |
 | `CLIENT_IP_HEADER` | `x-real-ip` on Railway | |
 | `X402_DAILY_CAP` | 5 USDG, at most 25 | All payments together that came in or may still, in any 24 hours |
 | `X402_MAX_PRICE` | 0.02 USDG, at most 0.05 | No price may be over it |

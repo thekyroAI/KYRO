@@ -1,7 +1,9 @@
-import { type Hex, bytesToHex, encodeFunctionData, erc20Abi, getAddress, keccak256, numberToHex, pad, parseAbi, toEventSelector } from "viem";
+import { readFileSync } from "node:fs";
+import { type Hex, RpcRequestError, bytesToHex, encodeFunctionData, erc20Abi, getAddress, keccak256, numberToHex, pad, parseAbi, toEventSelector } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi } from "vitest";
 import type { ChainContext } from "../src/chain/config.js";
+import { type RawReceipt, receiptsRoot } from "../src/chain/receipts.js";
 import { readTransaction } from "../src/chain/tx.js";
 import { DATA_SCHEMAS } from "../src/data.js";
 import { buildPayload } from "../src/payload.js";
@@ -31,18 +33,38 @@ function bloom(logs: Log[]): Hex {
   return bytesToHex(bits);
 }
 
-/** A chain that holds one transaction with the events `made`, and a provider that answers with `given`. */
-function chainWith(made: Log[], given: unknown = made, { input = "0x" as Hex, receipt = {} as Record<string, unknown> } = {}) {
+interface Block { number: bigint; hash: Hex; timestamp: bigint; receiptsRoot: Hex; transactions: Hex[] }
+const OTHER: Hex = `0x${"ef".repeat(32)}`;
+const raw = (transactionHash: Hex, logs: Log[], logsBloom = bloom(logs)): RawReceipt => ({ transactionHash, blockHash: BLOCK, type: "0x2", status: "0x1", cumulativeGasUsed: "0x5208", logsBloom, logs });
+
+/**
+ * A chain that holds one transaction with the events `made`, second in its block after one with 7 events, and a provider
+ * that gives `given` instead. `lie` changes what it says about the block.
+ */
+function chainWith(made: Log[], given: unknown = made, { input = "0x" as Hex, receipt = {} as Record<string, unknown>, lie = (_receipts: RawReceipt[], _block: Block): unknown => undefined } = {}) {
   const now = BigInt(Math.floor(Date.now() / 1000));
   const readContract = vi.fn(async ({ functionName }: { functionName: string }) => (functionName === "decimals" ? 6 : "TKN"));
   const getTransactionReceipt = vi.fn(async () => ({
-    transactionHash: HASH, blockHash: BLOCK, blockNumber: 90n, status: "success", contractAddress: null, gasUsed: 1n, effectiveGasPrice: 1n, logsBloom: bloom(made), logs: given, ...receipt,
+    transactionHash: HASH, blockHash: BLOCK, blockNumber: 90n, transactionIndex: 1, status: "success", contractAddress: null, gasUsed: 1n, effectiveGasPrice: 1n, logsBloom: bloom(made), logs: given, ...receipt,
   }));
+  const request = vi.fn(async (_: { method: string }): Promise<unknown> => {
+    const receipts = structuredClone(await truth());
+    const changed = lie(receipts, structuredClone(await header()));
+    return changed === undefined ? receipts : changed;
+  });
+  const truth = async () => [raw(OTHER, transfers(7)), raw(HASH, made)];
+  const header = async (): Promise<Block> => ({ number: 90n, hash: BLOCK, timestamp: now, receiptsRoot: await receiptsRoot(await truth()), transactions: [OTHER, HASH] });
+  const getBlock = async ({ blockNumber }: { blockNumber?: bigint } = {}) => {
+    if (blockNumber === undefined) return { number: 100n, timestamp: now };
+    const block = await header();
+    lie(structuredClone(await truth()), block);
+    return block;
+  };
   const client = {
-    getBlock: async () => ({ number: 100n, timestamp: now }), readContract, getTransactionReceipt,
+    getBlock, request, readContract, getTransactionReceipt,
     getTransaction: async () => ({ from: token(1), to: token(2), value: 0n, nonce: 0, input }),
   };
-  return { chain: { client, config: { chainId: 4663, explorerUrl: null }, assertChain: async () => {} } as unknown as ChainContext, readContract, getTransactionReceipt };
+  return { chain: { client, config: { chainId: 4663, explorerUrl: null }, assertChain: async () => {} } as unknown as ChainContext, readContract, getTransactionReceipt, request };
 }
 const read = async (...args: Parameters<typeof chainWith>) => buildPayload("/v1/tx/decode", await readTransaction(chainWith(...args).chain, { hash: HASH }));
 const refused = (...args: Parameters<typeof chainWith>) => read(...args).then(() => "answered", (error) => `${error.code}: ${error.message}`);
@@ -56,7 +78,7 @@ describe("the events of a transaction", () => {
     const expected = Array.from({ length: count }, (_, i) => 7 + i);
     expect(events.map((e) => e.logIndex)).toEqual(expected);
     expect(moved.map((t) => [t.logIndex, t.rawValue])).toEqual(expected.map((index, i) => [index, String(i)]));
-    expect(payload.validation).toEqual({ status: "passed", checks: ["data_schema", "chain_id", "transaction_found", "events_complete"], warnings: [] });
+    expect(payload.validation).toEqual({ status: "passed", checks: ["data_schema", "chain_id", "transaction_found", "events_complete", "receipts_root"], warnings: [] });
   });
 
   it("lets other work go on between the batches of a large one", async () => {
@@ -70,15 +92,19 @@ describe("the events of a transaction", () => {
   });
 
   it("refuses a transaction whose events do not fit into one answer, rather than leave some out", async () => {
-    expect(await refused(transfers(20_000))).toMatch(/^PAYLOAD_TOO_LARGE: .*20000 events/);
+    const { chain, request } = chainWith(transfers(20_000));
+    await expect(readTransaction(chain, { hash: HASH })).rejects.toMatchObject({ code: "PAYLOAD_TOO_LARGE", message: expect.stringMatching(/20000 events/) });
+    // It needs no proof, so the rest of the block is not even asked for.
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("does not claim that events are complete for a transaction that is not in a block", async () => {
-    const { chain, getTransactionReceipt } = chainWith([]);
+    const { chain, getTransactionReceipt, request } = chainWith([]);
     getTransactionReceipt.mockRejectedValue(Object.assign(new Error("none"), { name: "TransactionReceiptNotFoundError" }));
     const { data, checks } = await readTransaction(chain, { hash: HASH });
     expect(data).toMatchObject({ status: "pending", events: [], eventCount: 0 });
-    expect(checks).not.toContain("events_complete");
+    expect(checks).toEqual(["chain_id", "transaction_found"]);
+    expect(request).not.toHaveBeenCalled();
   });
 });
 
@@ -114,6 +140,90 @@ describe("a provider that gives other events than the transaction has", () => {
     getTransactionReceipt.mockRejectedValue(new Error("socket hang up"));
     await expect(readTransaction(chain, { hash: HASH })).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
   });
+});
+
+describe("the proof that the events are those of the block", () => {
+  // All alike, so the checksum is the same whatever is missing, and only the proof can tell.
+  const alike: Log[] = transfers(40).map((log) => ({ ...log, topics: [TRANSFER, word(1), word(1)] }));
+  const renumbered = (logs: Log[]) => logs.map((log, i) => ({ ...log, logIndex: 7 + i }));
+  const attacks: [string, Log[]][] = [
+    ["the first is missing", alike.slice(1)],
+    ["the first is missing, and the numbers hide it", renumbered(alike.slice(1))],
+    ["the last is missing", alike.slice(0, -1)],
+    ["one in the middle is missing, and the numbers hide it", renumbered(alike.toSpliced(20, 1))],
+    ["one is there twice, and the numbers hide it", renumbered(alike.toSpliced(20, 0, alike[20]!))],
+    ["one is invented", [...alike, { ...alike[39]!, logIndex: 47 }]],
+    ["an amount was changed", alike.map((log, i) => (i === 5 ? { ...log, data: word(999_999) } : log))],
+    ["two have changed places", renumbered(alike.with(3, alike[4]!).with(4, alike[3]!))],
+    ["all are numbered too high", alike.map((log) => ({ ...log, logIndex: log.logIndex! + 1 }))],
+  ];
+  it("would not be needed if the checksum could tell", () => {
+    for (const [, logs] of attacks) expect(bloom(logs)).toBe(bloom(alike));
+  });
+  it.each(attacks)("refuses when %s in the receipt", async (_, given) => {
+    expect(await refused(alike)).toBe("answered");
+    expect(await refused(alike, given)).toMatch(/^UPSTREAM_INVALID: .*events/);
+  });
+  it.each(attacks.slice(0, -1))("refuses when %s in the receipt and in the block alike", async (_, given) => {
+    expect(await refused(alike, given, { lie: (receipts) => void (receipts[1]!.logs = given) })).toMatch(/^UPSTREAM_INVALID: .*do not match the hash/);
+  });
+
+  it.each<[string, (receipts: RawReceipt[], block: Block) => unknown]>([
+    ["another transaction of the block was changed", (r) => void (r[0]!.logs[2]!.data = word(5))],
+    ["a receipt of the block is missing", (r) => r.slice(1)],
+    ["a receipt of the block is there twice", (r) => [...r, r[1]]],
+    ["the receipts have changed places", (r) => r.reverse()],
+    ["the status was changed", (r) => void (r[1]!.status = "0x0")],
+    ["the gas was changed", (r) => void (r[1]!.cumulativeGasUsed = "0x5209")],
+    ["the type was changed", (r) => void (r[1]!.type = "0x0")],
+    ["the block has another hash of them", (_, block) => void (block.receiptsRoot = BLOCK)],
+    ["the block has no hash of them", (_, block) => void (block.receiptsRoot = undefined as never)],
+    ["it is another block", (_, block) => void (block.hash = OTHER)],
+    ["the transaction is not in the block", (_, block) => void (block.transactions = [OTHER, OTHER])],
+    ["the block has more transactions than receipts", (_, block) => void block.transactions.push(OTHER)],
+    ["the receipts are none", () => []],
+    ["they are no receipts", () => [{}, null]],
+    ["they are no list", () => ({})],
+    ["an event is not written as bytes", (r) => void (r[1]!.logs[0]!.data = "0x1" as Hex)],
+  ])("refuses when %s", async (_, lie) => expect(await refused(alike, alike, { lie })).toMatch(/^UPSTREAM_INVALID: .*events/));
+
+  it("refuses the receipt of another transaction of the same block under this hash", async () => {
+    const swapped = transfers(7).map((log, i) => ({ ...log, logIndex: i }));
+    expect(await refused(alike, swapped, { receipt: { transactionIndex: 0, logsBloom: bloom(swapped) } })).toMatch(/^UPSTREAM_INVALID: .*not where the block has/);
+  });
+  it("refuses a success that the block does not have", async () => expect(await refused(alike, alike, { receipt: { status: "reverted" } })).toMatch(/^UPSTREAM_INVALID: .*not the one/));
+
+  it.each([
+    ["the standard way", { code: -32601, message: "the method eth_getBlockReceipts does not exist/is not available" }],
+    ["with the code of a malformed request", { code: -32600, message: "Unsupported method: eth_getBlockReceipts on SOME_CHAIN" }],
+  ])("refuses, and says why, when the provider does not offer the receipts of a block and says so %s", async (_, { code, message }) => {
+    const { chain, request } = chainWith(alike);
+    request.mockRejectedValue(Object.assign(new Error("RPC Request failed"), { cause: new RpcRequestError({ body: {}, error: { code, message }, url: "http://secret.example" }) }));
+    const error = await readTransaction(chain, { hash: HASH }).catch((e) => e);
+    expect(error).toMatchObject({ code: "SOURCE_NOT_CONFIGURED", status: 501, message: expect.stringMatching(/eth_getBlockReceipts/) });
+    expect(error.message).not.toMatch(/secret/);
+  });
+  it("can be asked again when the provider fails or does not have the block yet", async () => {
+    const { chain, request } = chainWith(alike);
+    request.mockRejectedValueOnce(new Error("socket hang up")).mockResolvedValueOnce(null);
+    for (let i = 0; i < 2; i++) await expect(readTransaction(chain, { hash: HASH })).rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE" });
+    await expect(readTransaction(chain, { hash: HASH })).resolves.toMatchObject({ checks: expect.arrayContaining(["receipts_root"]) });
+  });
+});
+
+describe("the hash of the receipts of a real block", () => {
+  // From Robinhood Chain, with receipts of its own type, of a legacy transaction and of a failed one.
+  const real = JSON.parse(readFileSync(new URL("fixtures/block.json", import.meta.url), "utf8")) as { receiptsRoot: Hex; receipts: RawReceipt[] };
+  it("is the one in its header", async () => {
+    expect(new Set(real.receipts.map((r) => r.type)).size).toBeGreaterThanOrEqual(3);
+    expect(real.receipts.length).toBeGreaterThan(16);
+    expect(await receiptsRoot(real.receipts)).toBe(real.receiptsRoot);
+  });
+  it("is another one without any single event, or with any one twice", async () => {
+    for (const [i, receipt] of real.receipts.entries())
+      for (const j of receipt.logs.keys())
+        for (const logs of [receipt.logs.toSpliced(j, 1), receipt.logs.toSpliced(j, 0, receipt.logs[j]!)]) expect(await receiptsRoot(real.receipts.with(i, { ...receipt, logs }))).not.toBe(real.receiptsRoot);
+  }, 60_000);
 });
 
 describe("what a signed answer can say about events", () => {
